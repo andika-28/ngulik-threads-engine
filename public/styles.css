@@ -672,6 +672,43 @@ td.num { font-family: var(--font-mono); text-align: right; white-space: nowrap; 
 }
 .viral-pill.mid { background: var(--amber-dim); color: var(--amber); border-color: rgba(245, 166, 35, 0.32); }
 
+/* Inline Draft Utas Preview */
+.draft-preview-box {
+  background: var(--surface);
+  border: 1px solid rgba(34, 197, 139, 0.38);
+  border-radius: 9px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+.draft-preview-box textarea {
+  font-size: 12.5px;
+  line-height: 1.48;
+  padding: 8px 10px;
+  min-height: 76px;
+}
+.draft-preview-box textarea.reply-ta { min-height: 52px; }
+.draft-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+}
+.draft-preview-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 3px;
+  display: flex;
+  justify-content: space-between;
+}
+
 /* Logs */
 .log-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; font-family: var(--font-mono); font-size: 12px; }
 .log-row { padding: 8px 10px; border-radius: 7px; background: var(--bg-soft); border: 1px solid var(--border); display: flex; gap: 10px; align-items: baseline; }

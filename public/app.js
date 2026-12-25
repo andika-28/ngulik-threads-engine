@@ -19,6 +19,7 @@ const state = {
   trendsData: null,
   trendsFilter: 'all',
   trendsLoading: false,
+  inlinePreviews: {}, // key -> { loading, engine, variations, idx, main_text, reply_text, error }
   selfTestResult: null,
   editingSecret: { gemini: false, openai: false, threads_secret: false, threads_token: false },
   swipeFilters: { pillar: 'all', hook_type: 'all', q: '', starred: false },
@@ -1342,6 +1343,77 @@ async function loadWeeklyTrends(forceRefresh = false) {
   }
 }
 
+async function generateInlinePreview(key, { topic_title, hook_angle, source_text, pillar, content_track, seo, gear_id }) {
+  state.inlinePreviews[key] = { loading: true, variations: [], idx: 0, main_text: '', reply_text: '', engine: '', error: '' };
+  renderSchedule();
+  try {
+    const res = await api('/api/studio/generate', {
+      method: 'POST',
+      body: JSON.stringify({
+        content_track: content_track || 'organic',
+        mode: content_track === 'affiliate' ? 'gear_review' : 'organic',
+        source_text: source_text || topic_title || '',
+        pillar: pillar || 'pesantren_tech',
+        gear_id: content_track === 'affiliate' ? (gear_id || '') : '',
+        angle_note: [topic_title, hook_angle].filter(Boolean).join(' — '),
+        seo: seo || null,
+        topic_title: topic_title || '',
+      }),
+    });
+    const vars = res.variations || [];
+    const first = vars[0] || { main_text: '', thread_replies: [], viral_score: 0 };
+    state.inlinePreviews[key] = {
+      loading: false,
+      engine: res.engine || 'local-atm',
+      variations: vars,
+      idx: 0,
+      main_text: first.main_text || '',
+      reply_text: (first.thread_replies || []).join('\n---\n'),
+      topic_tag: seo?.topic_tag || first.topic_tag || '',
+      viral_score: first.viral_score || 0,
+      error: '',
+    };
+  } catch (err) {
+    state.inlinePreviews[key] = { loading: false, variations: [], idx: 0, main_text: '', reply_text: '', engine: '', error: err.message };
+  }
+  if (state.tab === 'schedule' && state.scheduleSubtab === 'playbook') renderSchedule();
+}
+
+function renderInlinePreviewBox(key) {
+  const pv = state.inlinePreviews[key];
+  if (!pv) return '';
+  if (pv.loading) {
+    return `<div class="draft-preview-box"><span class="small-muted">✦ Gemini sedang meramu 3 draf utas + balasan #1...</span></div>`;
+  }
+  if (pv.error) {
+    return `<div class="draft-preview-box" style="border-color:var(--rose);"><span class="small-muted" style="color:var(--rose);">Gagal: ${esc(pv.error)}</span></div>`;
+  }
+  const activeVar = pv.variations[pv.idx] || {};
+  const bytes = utf8Len(pv.main_text);
+  return `
+    <div class="draft-preview-box" data-pv-key="${esc(key)}">
+      <div class="draft-preview-head">
+        <span class="badge badge-cyan">${esc(pv.engine)} · ${esc(activeVar.style || `Variasi ${pv.idx + 1}`)}</span>
+        <span class="mono" style="color:${bytes > 500 ? 'var(--rose)' : 'var(--muted)'};" data-pv-bytes="${esc(key)}">${bytes}/500 B</span>
+      </div>
+      <div>
+        <div class="draft-preview-label"><span>Post Utama</span><span style="color:var(--emerald);">Skor ${activeVar.viral_score || pv.viral_score || 0}</span></div>
+        <textarea data-pv-main="${esc(key)}" rows="4">${esc(pv.main_text)}</textarea>
+      </div>
+      <div>
+        <div class="draft-preview-label"><span>Balasan #1 (Utas)</span></div>
+        <textarea class="reply-ta" data-pv-reply="${esc(key)}" rows="2">${esc(pv.reply_text)}</textarea>
+      </div>
+      <div class="row" style="gap:5px;">
+        <button class="btn btn-sm btn-primary" data-pv-save="${esc(key)}" type="button">✓ Simpan &amp; Jadwalkan</button>
+        ${pv.variations.length > 1 ? `<button class="btn-ghost-sm" data-pv-next="${esc(key)}" type="button">↻ Variasi ${pv.idx + 1}/${pv.variations.length}</button>` : ''}
+        <button class="btn-ghost-sm" data-pv-studio="${esc(key)}" type="button">Edit di Studio</button>
+        <button class="btn-ghost-sm" data-pv-close="${esc(key)}" type="button" title="Tutup preview">×</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderPlaybookBody(container) {
   const orgCount = state.playbook.filter((s) => (s.content_track || 'organic') === 'organic').length;
   const affCount = state.playbook.filter((s) => s.content_track === 'affiliate').length;
@@ -1433,9 +1505,11 @@ function renderPlaybookBody(container) {
                   ${t.seo?.secondary_keywords?.length ? `<div class="small-muted">Turunan: ${esc(t.seo.secondary_keywords.join(', '))}</div>` : ''}
                 </div>
                 <div class="row" style="margin-top:auto;gap:6px;">
-                  <button class="btn btn-sm btn-primary" data-tr-studio="${esc(t.id)}" type="button">✦ Tulis di Studio</button>
-                  <button class="btn btn-sm btn-secondary" data-tr-plan="${esc(t.id)}" type="button">+ Jadwalkan</button>
+                  <button class="btn btn-sm btn-primary" data-tr-preview="${esc(t.id)}" type="button">✦ Lihat Draf Utas</button>
+                  <button class="btn btn-sm btn-secondary" data-tr-studio="${esc(t.id)}" type="button">Studio</button>
+                  <button class="btn-ghost-sm" data-tr-plan="${esc(t.id)}" type="button">+ Jadwalkan</button>
                 </div>
+                ${renderInlinePreviewBox(`tr:${t.id}`)}
               </article>
             `).join('')}
           </div>
@@ -1461,7 +1535,11 @@ function renderPlaybookBody(container) {
             </div>
             <div style="font-weight:600;font-size:12.5px;line-height:1.35;">${esc(slot.topic_title || slot.swipe_preview || 'Post orisinal baru')}</div>
             ${slot.seo?.primary_keyword ? `<div class="seo-box"><strong>Tag:</strong> ${esc(slot.seo.topic_tag)} · <strong>SEO:</strong> ${esc(slot.seo.primary_keyword)}</div>` : ''}
-            <button class="btn btn-sm btn-secondary" data-pb-idx="${idx}" type="button" style="margin-top:auto;">Generate &amp; Jadwalkan</button>
+            <div class="row" style="margin-top:auto;gap:6px;">
+              <button class="btn btn-sm btn-primary" data-pb-preview="${idx}" type="button">✦ Lihat Draf Utas</button>
+              <button class="btn btn-sm btn-secondary" data-pb-idx="${idx}" type="button">Jadwalkan Langsung</button>
+            </div>
+            ${renderInlinePreviewBox(`pb:${idx}`)}
           </div>
         `).join('')}
       </div>
@@ -1479,6 +1557,140 @@ function renderPlaybookBody(container) {
 
   container.querySelector('#tr-refresh')?.addEventListener('click', () => loadWeeklyTrends(true));
   container.querySelectorAll('[data-tf]').forEach((b) => b.addEventListener('click', () => { state.trendsFilter = b.dataset.tf; renderSchedule(); }));
+
+  // Inline Preview triggers (Topik Pilihan & Rencana 7 Hari)
+  container.querySelectorAll('[data-tr-preview]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const t = allTopics.find((x) => x.id === b.dataset.trPreview);
+      if (!t) return;
+      generateInlinePreview(`tr:${t.id}`, {
+        topic_title: t.title,
+        hook_angle: t.hook_angle,
+        source_text: t.sample_hook || t.title,
+        pillar: t.pillar,
+        content_track: t.content_track || 'organic',
+        seo: t.seo,
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-pb-preview]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const idx = Number(b.dataset.pbPreview);
+      const slot = state.playbook[idx];
+      if (!slot) return;
+      generateInlinePreview(`pb:${idx}`, {
+        topic_title: slot.topic_title || slot.swipe_preview || '',
+        hook_angle: slot.hook_angle || slot.goal || '',
+        source_text: slot.topic_title || slot.swipe_preview || '',
+        pillar: slot.pillar,
+        content_track: slot.content_track || 'organic',
+        seo: slot.seo,
+        gear_id: slot.gear_id || '',
+      });
+    });
+  });
+
+  // Live edit sync + byte counter inside inline preview boxes
+  container.querySelectorAll('[data-pv-main]').forEach((ta) => {
+    ta.addEventListener('input', () => {
+      const key = ta.dataset.pvMain;
+      if (!state.inlinePreviews[key]) return;
+      state.inlinePreviews[key].main_text = ta.value;
+      const bEl = container.querySelector(`[data-pv-bytes="${key}"]`);
+      if (bEl) {
+        const bytes = utf8Len(ta.value);
+        bEl.textContent = `${bytes}/500 B`;
+        bEl.style.color = bytes > 500 ? 'var(--rose)' : 'var(--muted)';
+      }
+    });
+  });
+  container.querySelectorAll('[data-pv-reply]').forEach((ta) => {
+    ta.addEventListener('input', () => {
+      const key = ta.dataset.pvReply;
+      if (state.inlinePreviews[key]) state.inlinePreviews[key].reply_text = ta.value;
+    });
+  });
+  container.querySelectorAll('[data-pv-next]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const pv = state.inlinePreviews[b.dataset.pvNext];
+      if (!pv || !pv.variations.length) return;
+      pv.idx = (pv.idx + 1) % pv.variations.length;
+      const v = pv.variations[pv.idx];
+      pv.main_text = v.main_text || '';
+      pv.reply_text = (v.thread_replies || []).join('\n---\n');
+      renderSchedule();
+    });
+  });
+  container.querySelectorAll('[data-pv-close]').forEach((b) => {
+    b.addEventListener('click', () => { delete state.inlinePreviews[b.dataset.pvClose]; renderSchedule(); });
+  });
+  container.querySelectorAll('[data-pv-studio]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const key = b.dataset.pvStudio;
+      const pv = state.inlinePreviews[key];
+      if (!pv) return;
+      let metaObj = {};
+      if (key.startsWith('tr:')) metaObj = allTopics.find((x) => `tr:${x.id}` === key) || {};
+      else if (key.startsWith('pb:')) metaObj = state.playbook[Number(key.slice(3))] || {};
+      state.studioTrack = metaObj.content_track === 'affiliate' ? 'affiliate' : 'organic';
+      state.studio.source_text = metaObj.sample_hook || metaObj.title || metaObj.topic_title || '';
+      state.studio.topic_title = metaObj.title || metaObj.topic_title || '';
+      state.studio.pillar = metaObj.pillar === 'alat_tempur' && state.studioTrack === 'organic' ? 'pesantren_tech' : (metaObj.pillar || 'pesantren_tech');
+      state.studio.seo = metaObj.seo || null;
+      state.studio.topic_tag = pv.topic_tag || metaObj.seo?.topic_tag || '';
+      state.studio.variations = pv.variations || [];
+      state.studio.selectedIdx = pv.idx || 0;
+      state.studio.main_text = pv.main_text || '';
+      state.studio.replies_text = pv.reply_text || '';
+      state.studio.engine = pv.engine || '';
+      switchTab('studio', { studioTrack: state.studioTrack });
+    });
+  });
+  container.querySelectorAll('[data-pv-save]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const key = b.dataset.pvSave;
+      const pv = state.inlinePreviews[key];
+      if (!pv || !pv.main_text.trim()) return toast('Teks post utama kosong.', 'warn');
+      let schedIso = '';
+      let metaObj = {};
+      if (key.startsWith('tr:')) {
+        metaObj = allTopics.find((x) => `tr:${x.id}` === key) || {};
+        const slotTime = slots[0] || '12:30';
+        const targetDate = metaObj.source === 'calendar' && metaObj.date_label >= wibTodayDateStr(0) ? metaObj.date_label : wibTodayDateStr(1);
+        schedIso = `${targetDate}T${slotTime}:00+07:00`;
+      } else if (key.startsWith('pb:')) {
+        const idx = Number(key.slice(3));
+        metaObj = state.playbook[idx] || {};
+        const dtVal = container.querySelector(`[data-pb-dt="${idx}"]`)?.value;
+        schedIso = dtVal ? localWibToIso(dtVal) : metaObj.scheduled_at;
+      }
+      b.disabled = true; b.textContent = 'Menyimpan...';
+      try {
+        await api('/api/drafts', {
+          method: 'POST',
+          body: JSON.stringify({
+            content_track: metaObj.content_track || 'organic',
+            gear_id: metaObj.content_track === 'affiliate' ? (metaObj.gear_id || '') : '',
+            mode: metaObj.content_track === 'affiliate' ? 'gear_review' : 'organic',
+            pillar: metaObj.pillar || 'pesantren_tech',
+            topic_tag: pv.topic_tag || metaObj.seo?.topic_tag || '',
+            main_text: pv.main_text.trim(),
+            thread_replies: pv.reply_text.split(/\n---\n/).map((r) => r.trim()).filter(Boolean),
+            status: 'scheduled',
+            scheduled_at: schedIso || localWibToIso(defaultScheduleInput()),
+            notes: `Preview Utas: ${metaObj.title || metaObj.topic_title || ''}`,
+          }),
+        });
+        delete state.inlinePreviews[key];
+        toast(`Draf utas disimpan & dijadwalkan ke ${fmtDateTimeWib(schedIso)}!`);
+        await loadAllData();
+      } catch (err) {
+        toast(err.message, 'error');
+        b.disabled = false; b.textContent = '✓ Simpan & Jadwalkan';
+      }
+    });
+  });
 
   container.querySelectorAll('[data-tr-studio]').forEach((b) => {
     b.addEventListener('click', () => {
