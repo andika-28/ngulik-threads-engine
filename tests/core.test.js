@@ -1,0 +1,299 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDatabase } from '../src/db.js';
+import {
+  computeSimilarity,
+  detectHookType,
+  detectPillar,
+  parseBulkSwipeInput,
+  scorePost,
+  utf8ByteLength,
+  validateTopicTag,
+} from '../src/analyzer.js';
+import { generateAtmVariations, generateWeeklyPlan } from '../src/remixer.js';
+import { assertSafeExternalUrl } from '../src/threadsClient.js';
+import { createAppServer } from '../src/server.js';
+import { seedInitialData, loadDemoAnalytics, clearDemoAnalytics } from '../src/seed.js';
+
+function makeTempDb() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ngulik-test-'));
+  const dbPath = path.join(dir, 'test.sqlite');
+  const db = openDatabase(dbPath);
+  return { db, cleanup: () => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); } };
+}
+
+test('analyzer: detects hook, pillar, UTF-8 byte count, and topic_tag rules', () => {
+  const text = 'Siang ngajar santri di pesantren, malam ngoding aplikasi rapot & nyolder kabel IEM.\n\nAda yang sama gak?';
+  assert.equal(detectHookType(text), 'kontras_identitas');
+  assert.equal(detectPillar(text), 'pesantren_tech');
+  assert.ok(utf8ByteLength('🔥') === 4);
+
+  const badTag = validateTopicTag('Audio & Tech.');
+  assert.equal(badTag.valid, false);
+  assert.equal(badTag.value, 'Audio Tech');
+
+  const okTag = validateTopicTag('#Guru Pesantren');
+  assert.equal(okTag.valid, true);
+  assert.equal(okTag.value, 'Guru Pesantren');
+});
+
+test('analyzer: anti-copy similarity guard catches verbatim copy and rewards original ATM', () => {
+  const src = 'Jangan langsung buang earphone yang mati sebelah. Biasanya cuma jack putus atau timah konektor lepas.';
+  const verbatim = computeSimilarity(src, src);
+  assert.equal(verbatim.level, 'danger');
+  assert.ok(verbatim.percent >= 80);
+
+  const original = computeSimilarity(
+    src,
+    'Siang pegang spidol di kelas, malam benerin proyektor sekolah dan rapihin skrip rekap nilai santri.',
+  );
+  assert.equal(original.level, 'safe');
+  assert.ok(original.percent < 25);
+});
+
+test('analyzer: penalizes link in main body vs safe first reply', () => {
+  const withLink = scorePost({
+    mainText: 'Cek solder bagus ini murah banget https://example.com/produk-abc',
+    replies: [],
+  });
+  const safeReply = scorePost({
+    mainText: 'Solder suhu stabil budget pemula yang kupakai harian. Plus: cepat panas. Minus: kabel agak pendek. Ada yang pakai juga?',
+    replies: ['Buat yang nanya link detail: https://example.com/produk-abc'],
+  });
+  assert.ok(safeReply.breakdown.linkSafety.score > withLink.breakdown.linkSafety.score);
+  assert.ok(safeReply.total > withLink.total);
+});
+
+test('analyzer: parses bulk freeform blocks and CSV imports', () => {
+  const freeform = `@kreator_audio
+12.5k views 340 likes 48 replies
+Jangan asal beli kabel murah buat IEM harian.
+Balasan: Simpan dulu buat referensi nanti.
+---
+@guru_koding
+5.2rb views 120 likes
+Siang ngajar kelas, malam bikin web ujian sederhana.`;
+
+  const items = parseBulkSwipeInput(freeform);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].author_handle, '@kreator_audio');
+  assert.equal(items[0].views, 12500);
+  assert.equal(items[0].replies.length, 1);
+  assert.equal(items[1].views, 5200);
+
+  const csv = `text,author,views,likes,replies\n"Tips nyolder rapi untuk pemula audio harian",@solderan,9000,300,40`;
+  const csvItems = parseBulkSwipeInput(csv);
+  assert.equal(csvItems.length, 1);
+  assert.equal(csvItems[0].views, 9000);
+  assert.equal(csvItems[0].likes, 300);
+});
+
+test('security: SSRF guard blocks localhost and private IPs', async () => {
+  await assert.rejects(() => assertSafeExternalUrl('http://127.0.0.1:3456/api/settings'));
+  await assert.rejects(() => assertSafeExternalUrl('http://localhost/admin'));
+  await assert.rejects(() => assertSafeExternalUrl('http://169.254.169.254/latest/meta-data/'));
+  await assert.rejects(() => assertSafeExternalUrl('file:///etc/passwd'));
+});
+
+test('remixer & playbook: generates 3 original variations offline and 7-day plan', async () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    seedInitialData(db);
+    const gear = db.prepare('SELECT * FROM gear_items LIMIT 1').get();
+    const res = await generateAtmVariations({
+      sourceText: 'Jangan beli gadget mahal sebelum tahu kebutuhan harianmu.',
+      pillar: 'nyolder_audio',
+      gear,
+      settings: { ai_provider: 'local', persona_avoid_words: 'dijamin viral' },
+    });
+    assert.equal(res.engine, 'local-atm');
+    assert.equal(res.variations.length, 3);
+    assert.ok(res.variations[0].similarity_score < 50);
+    assert.ok(res.variations[0].thread_replies.length >= 1);
+
+    const swipes = db.prepare('SELECT * FROM swipe_posts').all();
+    const orgPlan = generateWeeklyPlan({
+      swipePosts: swipes,
+      gearItems: [gear],
+      settings: { posting_slots_wib: ['05:45', '12:30', '20:15'] },
+      phase: 'follower_first',
+    });
+    assert.equal(orgPlan.length, 21);
+    assert.equal(orgPlan.filter((s) => s.content_track === 'affiliate').length, 0);
+    assert.equal(orgPlan.filter((s) => s.gear_id).length, 0);
+
+    const hybridPlan = generateWeeklyPlan({
+      swipePosts: swipes,
+      gearItems: [gear],
+      settings: { posting_slots_wib: ['05:45', '12:30', '20:15'] },
+      phase: 'hybrid',
+    });
+    assert.equal(hybridPlan.length, 21);
+    assert.ok(hybridPlan.filter((s) => s.content_track === 'affiliate').length >= 3);
+    assert.ok(hybridPlan.filter((s) => s.content_track === 'organic').length >= 15);
+  } finally {
+    cleanup();
+  }
+});
+
+test('HTTP API: separates organic vs affiliate tracks cleanly', async () => {
+  const { db, cleanup } = makeTempDb();
+  const { server } = createAppServer({ db, startWorker: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const boot = await (await fetch(`${base}/api/bootstrap`)).json();
+    assert.equal(boot.settings.account_phase, 'follower_first');
+    assert.ok(boot.counts.swipes_organic >= 20);
+    assert.ok(boot.counts.swipes_affiliate >= 1);
+    assert.equal(boot.counts.swipes_organic + boot.counts.swipes_affiliate, boot.counts.swipes);
+
+    const orgSwipes = (await (await fetch(`${base}/api/swipes?track=organic`)).json()).items;
+    const affSwipes = (await (await fetch(`${base}/api/swipes?track=affiliate`)).json()).items;
+    assert.ok(orgSwipes.every((s) => s.content_track === 'organic'));
+    assert.ok(affSwipes.every((s) => s.content_track === 'affiliate'));
+
+    // Move one organic swipe to affiliate via PATCH
+    const targetId = orgSwipes[0].id;
+    const patchRes = await (await fetch(`${base}/api/swipes/${targetId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content_track: 'affiliate' }),
+    })).json();
+    assert.equal(patchRes.item.content_track, 'affiliate');
+
+    // Draft organic vs affiliate separation
+    await fetch(`${base}/api/drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content_track: 'organic', main_text: 'Siang ngajar, malam ngoding santai buat rapihin catatan kelas.' }),
+    });
+    await fetch(`${base}/api/drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content_track: 'affiliate', main_text: 'Review jujur solder suhu stabil budget pemula, minus kabel pendek.' }),
+    });
+    const orgDrafts = (await (await fetch(`${base}/api/drafts?track=organic`)).json()).items;
+    const affDrafts = (await (await fetch(`${base}/api/drafts?track=affiliate`)).json()).items;
+    assert.equal(orgDrafts.length, 1);
+    assert.equal(affDrafts.length, 1);
+
+    // Demo analytics splits organic vs affiliate
+    loadDemoAnalytics(db);
+    const anAll = await (await fetch(`${base}/api/analytics`)).json();
+    assert.ok(anAll.track_stats.organic_count >= 5);
+    assert.ok(anAll.track_stats.affiliate_count >= 1);
+    const anOrg = await (await fetch(`${base}/api/analytics?track=organic`)).json();
+    assert.ok(anOrg.posts.every((p) => p.content_track === 'organic'));
+    clearDemoAnalytics(db);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanup();
+  }
+});
+
+test('HTTP API end-to-end: bootstrap, secret masking, demo analytics, draft & dry-run publish', async () => {
+  const { db, cleanup } = makeTempDb();
+  const { server } = createAppServer({ db, startWorker: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // Bootstrap includes seeded blueprints & gear
+    const boot = await (await fetch(`${base}/api/bootstrap`)).json();
+    assert.ok(boot.counts.swipes >= 25);
+    assert.ok(boot.counts.gear >= 6);
+
+    // Secrets are masked on read and preserved on blank update
+    await fetch(`${base}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gemini_api_key: 'AIzaTestSecretKey12345' }),
+    });
+    const st1 = await (await fetch(`${base}/api/settings`)).json();
+    assert.equal(st1.settings.gemini_api_key, '');
+    assert.equal(st1.settings.has_gemini_key, true);
+    assert.ok(st1.settings.gemini_key_preview.startsWith('AIza'));
+
+    // Blank secret update preserves existing secret
+    await fetch(`${base}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gemini_api_key: '', persona_handle: '@ustadz.audio' }),
+    });
+    const st2 = await (await fetch(`${base}/api/settings`)).json();
+    assert.equal(st2.settings.has_gemini_key, true);
+    assert.equal(st2.settings.persona_handle, '@ustadz.audio');
+
+    // Demo analytics load & clear
+    loadDemoAnalytics(db);
+    const an = await (await fetch(`${base}/api/analytics`)).json();
+    assert.equal(an.summary.usingDemo, true);
+    assert.ok(an.summary.postsCount >= 10);
+    clearDemoAnalytics(db);
+    const an2 = await (await fetch(`${base}/api/analytics`)).json();
+    assert.equal(an2.summary.postsCount, 0);
+
+    // Add swipe post + duplicate detection
+    const sw1 = await fetch(`${base}/api/swipes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Siang ngoreksi tugas santri, malam ngedit audio kajian pakai mic clip-on murah.' }),
+    });
+    assert.equal(sw1.status, 201);
+    const swDup = await fetch(`${base}/api/swipes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Siang ngoreksi tugas santri, malam ngedit audio kajian pakai mic clip-on murah.' }),
+    });
+    assert.equal(swDup.status, 409);
+
+    // Create draft & run dry-run publish
+    const drfRes = await fetch(`${base}/api/drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        main_text: 'Alat tempur kecil yang paling kepakai di meja guru: stand laptop lipat. Minus: perlu keyboard luar. Kalian tim mana?',
+        thread_replies: ['Catatan lengkap: https://example.com/stand-laptop'],
+        topic_tag: 'Alat Tempur Harian',
+        status: 'scheduled',
+        scheduled_at: new Date(Date.now() - 60_000).toISOString(),
+      }),
+    });
+    assert.equal(drfRes.status, 201);
+    const drf = (await drfRes.json()).item;
+
+    const runRes = await (await fetch(`${base}/api/worker/run-due`, { method: 'POST' })).json();
+    assert.equal(runRes.processed, 1);
+
+    const draftsAfter = (await (await fetch(`${base}/api/drafts`)).json()).items;
+    const published = draftsAfter.find((x) => x.id === drf.id);
+    assert.equal(published.status, 'published');
+    assert.equal(published.is_dry_run, true);
+    assert.equal(published.published_reply_ids.length, 1);
+
+    // Static frontend serves HTML
+    const html = await (await fetch(`${base}/`)).text();
+    assert.ok(html.includes('NgulikThreads'));
+
+    // AI test (local mode) & automation self-test pipeline
+    const aiTest = await (await fetch(`${base}/api/ai/test`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ai_provider: 'local' }),
+    })).json();
+    assert.equal(aiTest.ok, true);
+
+    const selfTest = await (await fetch(`${base}/api/automation/self-test`, { method: 'POST' })).json();
+    assert.ok(Array.isArray(selfTest.checks));
+    assert.equal(selfTest.checks.find((c) => c.id === 'pipeline')?.ok, true);
+    assert.equal(selfTest.checks.find((c) => c.id === 'db')?.ok, true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanup();
+  }
+});
