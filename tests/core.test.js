@@ -18,6 +18,7 @@ import { assertSafeExternalUrl } from '../src/threadsClient.js';
 import { createAppServer } from '../src/server.js';
 import { seedInitialData, loadDemoAnalytics, clearDemoAnalytics } from '../src/seed.js';
 import { resetRateLimitsForTest } from '../src/auth.js';
+import { getUpcomingMoments, getHijriParts } from '../src/trends.js';
 
 function makeTempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ngulik-test-'));
@@ -439,5 +440,22 @@ test('security & auth: setup, login gate, cookie, logout, setup lockout, rate li
   } finally {
     await new Promise((resolve) => server.close(resolve));
     cleanup();
+  }
+});
+
+test('trends & calendar: detects Gregorian & Hijri upcoming moments with viral score and SEO pack', () => {
+  const hijri = getHijriParts(new Date('2026-12-26T00:00:00Z'));
+  assert.equal(hijri.month, 7); // Rajab 1448 H
+
+  const moments = getUpcomingMoments('2026-12-26', 21);
+  assert.ok(moments.length >= 3);
+  const titles = moments.map((m) => m.title).join(' | ');
+  assert.ok(/Tahun Baru/i.test(titles));
+  assert.ok(/Isra Mi'raj/i.test(titles));
+  for (const m of moments) {
+    assert.ok(m.viral_score >= 70 && m.viral_score <= 100);
+    assert.ok(m.seo.topic_tag.length > 0 && !m.seo.topic_tag.includes('&') && !m.seo.topic_tag.includes('.'));
+    assert.ok(m.seo.primary_keyword.length > 0);
+    assert.ok(Array.isArray(m.seo.secondary_keywords) && m.seo.secondary_keywords.length >= 2);
   }
 });

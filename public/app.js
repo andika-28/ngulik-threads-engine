@@ -16,6 +16,9 @@ const state = {
   playbookPhase: 'follower_first',
   playbookStartDate: '',
   playbookSlots: null,
+  trendsData: null,
+  trendsFilter: 'all',
+  trendsLoading: false,
   selfTestResult: null,
   editingSecret: { gemini: false, openai: false, threads_secret: false, threads_token: false },
   swipeFilters: { pillar: 'all', hook_type: 'all', q: '', starred: false },
@@ -28,6 +31,8 @@ const state = {
     pillar: 'pesantren_tech',
     gear_id: '',
     angle_note: '',
+    seo: null,
+    topic_title: '',
     variations: [],
     selectedIdx: 0,
     main_text: '',
@@ -980,6 +985,8 @@ function renderStudio() {
           pillar: st.pillar,
           gear_id: isAff ? st.gear_id : '',
           angle_note: st.angle_note,
+          seo: st.seo || null,
+          topic_title: st.topic_title || '',
         }),
       });
       st.variations = res.variations || [];
@@ -1314,10 +1321,40 @@ function openRescheduleModal(draft) {
   });
 }
 
+function trendSourceBadge(src, label) {
+  if (src === 'calendar') return `<span class="badge badge-emerald">${esc(label || 'Hari Besar')}</span>`;
+  if (src === 'google_trend') return `<span class="badge badge-amber">${esc(label || 'Google Trends ID')}</span>`;
+  if (src === 'niche_news') return `<span class="badge badge-cyan">${esc(label || 'Berita Trend')}</span>`;
+  return `<span class="badge badge-muted">${esc(label || 'Evergreen')}</span>`;
+}
+
+async function loadWeeklyTrends(forceRefresh = false) {
+  state.trendsLoading = true;
+  if (state.tab === 'schedule' && state.scheduleSubtab === 'playbook') renderSchedule();
+  try {
+    const dt = state.playbookStartDate || wibTodayDateStr(0);
+    state.trendsData = await api(`/api/trends/weekly?start_date=${encodeURIComponent(dt)}&refresh=${forceRefresh ? '1' : '0'}`);
+  } catch (err) {
+    toast(`Gagal memuat Google Trends: ${err.message}`, 'warn');
+  } finally {
+    state.trendsLoading = false;
+    if (state.tab === 'schedule' && state.scheduleSubtab === 'playbook') renderSchedule();
+  }
+}
+
 function renderPlaybookBody(container) {
   const orgCount = state.playbook.filter((s) => (s.content_track || 'organic') === 'organic').length;
   const affCount = state.playbook.filter((s) => s.content_track === 'affiliate').length;
   const slots = state.playbookSlots || ['05:45', '12:30', '20:15'];
+
+  // Auto-load trends once when user opens Rencana 7 Hari
+  if (!state.trendsData && !state.trendsLoading) {
+    setTimeout(() => loadWeeklyTrends(false), 10);
+  }
+
+  const allTopics = state.trendsData?.topics || [];
+  const tMeta = state.trendsData?.meta || {};
+  const filteredTopics = allTopics.filter((t) => state.trendsFilter === 'all' || t.source === state.trendsFilter);
 
   container.innerHTML = `
     <div class="card" style="margin-bottom:14px;">
@@ -1356,24 +1393,79 @@ function renderPlaybookBody(container) {
         ${state.playbook.length ? `<span class="small-muted"><strong style="color:var(--emerald);">${orgCount} Organik</strong> · <strong style="color:var(--amber);">${affCount} Affiliate</strong></span>` : ''}
       </div>
     </div>
+
+    <!-- Topik Pilihan Viral & SEO (Google Trends ID + Hari Besar + Hijriyah) -->
+    <div class="card" style="margin-bottom:14px;">
+      <div class="card-head">
+        <div>
+          <h3>Topik Pilihan Mingguan — Google Trends ID &amp; Hari Besar</h3>
+          <span class="card-note">
+            ${tMeta.hijri_today ? `Hari ini: <strong>${esc(tMeta.hijri_today)}</strong> · ` : ''}
+            ${tMeta.google_trends_count || 0} Google Trends · ${tMeta.niche_news_count || 0} Berita Niche · ${tMeta.calendar_count || 0} Momen/Hari Besar
+          </span>
+        </div>
+        <button class="btn btn-sm btn-secondary" id="tr-refresh" type="button">${state.trendsLoading ? 'Mengambil...' : '↻ Refresh Trend'}</button>
+      </div>
+      <div class="row" style="margin-bottom:12px;">
+        <button class="btn btn-sm ${state.trendsFilter === 'all' ? 'btn-primary' : 'btn-secondary'}" data-tf="all" type="button">Semua (${allTopics.length})</button>
+        <button class="btn btn-sm ${state.trendsFilter === 'calendar' ? 'btn-primary' : 'btn-secondary'}" data-tf="calendar" type="button">Hari Besar (${allTopics.filter((x) => x.source === 'calendar').length})</button>
+        <button class="btn btn-sm ${state.trendsFilter === 'google_trend' ? 'btn-amber' : 'btn-secondary'}" data-tf="google_trend" type="button">Google Trends ID (${allTopics.filter((x) => x.source === 'google_trend').length})</button>
+        <button class="btn btn-sm ${state.trendsFilter === 'niche_news' ? 'btn-secondary' : 'btn-secondary'}" data-tf="niche_news" type="button" style="${state.trendsFilter === 'niche_news' ? 'border-color:var(--cyan);color:var(--cyan);' : ''}">Berita Niche (${allTopics.filter((x) => x.source === 'niche_news').length})</button>
+        <button class="btn btn-sm ${state.trendsFilter === 'evergreen' ? 'btn-primary' : 'btn-secondary'}" data-tf="evergreen" type="button">Evergreen (${allTopics.filter((x) => x.source === 'evergreen').length})</button>
+      </div>
+      ${state.trendsLoading && !allTopics.length ? '<div class="empty-state">Mengambil Google Trends Indonesia &amp; kalender hari besar...</div>' : `
+        ${filteredTopics.length ? `
+          <div class="trend-grid">
+            ${filteredTopics.slice(0, 12).map((t) => `
+              <article class="trend-card">
+                <div class="space-between" style="flex-wrap:nowrap;">
+                  <div class="row" style="gap:5px;">
+                    ${trendSourceBadge(t.source, t.source_label)}
+                    <span class="badge badge-muted">${esc(t.countdown_label || t.traffic_label || '')}</span>
+                  </div>
+                  <span class="viral-pill ${t.viral_score < 75 ? 'mid' : ''}">Viral ${t.viral_score}</span>
+                </div>
+                <div style="font-weight:700;font-size:13.5px;line-height:1.35;">${esc(t.title)}</div>
+                <div class="small-muted" style="line-height:1.45;">${esc(t.hook_angle)}</div>
+                <div class="seo-box">
+                  <div><strong>SEO Tag:</strong> ${esc(t.seo?.topic_tag || '—')} ${t.traffic_label ? `· <span style="color:var(--amber);">${esc(t.traffic_label)}</span>` : ''}</div>
+                  <div><strong>Keyword Utama:</strong> ${esc(t.seo?.primary_keyword || '—')}</div>
+                  ${t.seo?.secondary_keywords?.length ? `<div class="small-muted">Turunan: ${esc(t.seo.secondary_keywords.join(', '))}</div>` : ''}
+                </div>
+                <div class="row" style="margin-top:auto;gap:6px;">
+                  <button class="btn btn-sm btn-primary" data-tr-studio="${esc(t.id)}" type="button">✦ Tulis di Studio</button>
+                  <button class="btn btn-sm btn-secondary" data-tr-plan="${esc(t.id)}" type="button">+ Jadwalkan</button>
+                </div>
+              </article>
+            `).join('')}
+          </div>
+        ` : '<div class="empty-state">Belum ada topik di filter ini. Klik <strong>↻ Refresh Trend</strong>.</div>'}
+      `}
+    </div>
+
     ${state.playbook.length ? `
       <div class="plan-grid">
         ${state.playbook.map((slot, idx) => `
           <div class="plan-card">
             <div class="space-between">
               <span class="badge ${slot.content_track === 'affiliate' ? 'badge-amber' : 'badge-emerald'}">${esc(slot.goal)}</span>
+              <span class="viral-pill ${(slot.viral_score || 0) < 75 ? 'mid' : ''}">Viral ${slot.viral_score || 78}</span>
+            </div>
+            <div class="row" style="gap:5px;">
               ${trackBadge(slot.content_track || 'organic')}
+              ${slot.topic_source ? trendSourceBadge(slot.topic_source, slot.topic_source_label) : `<span class="badge badge-muted">${esc(slot.pillar_label)}</span>`}
             </div>
             <div class="field" style="margin:2px 0;">
               <label style="font-size:11px;">Waktu Tayang (WIB)</label>
               <input type="datetime-local" data-pb-dt="${idx}" value="${esc(isoToLocalWibInput(slot.scheduled_at))}" style="padding:6px 8px;font-size:12px;" />
             </div>
-            <div class="small-muted">${esc(slot.pillar_label)} — ${esc(slot.swipe_preview || 'Post orisinal baru')}…</div>
+            <div style="font-weight:600;font-size:12.5px;line-height:1.35;">${esc(slot.topic_title || slot.swipe_preview || 'Post orisinal baru')}</div>
+            ${slot.seo?.primary_keyword ? `<div class="seo-box"><strong>Tag:</strong> ${esc(slot.seo.topic_tag)} · <strong>SEO:</strong> ${esc(slot.seo.primary_keyword)}</div>` : ''}
             <button class="btn btn-sm btn-secondary" data-pb-idx="${idx}" type="button" style="margin-top:auto;">Generate &amp; Jadwalkan</button>
           </div>
         `).join('')}
       </div>
-    ` : '<div class="empty-state">Atur jam tayang &amp; tanggal mulai di atas, lalu klik <strong>Susun Rencana 7 Hari</strong>.</div>'}
+    ` : '<div class="empty-state">Atur jam tayang &amp; tanggal mulai di atas, lalu klik <strong>Susun Rencana 7 Hari</strong> — otomatis dipasangkan dengan Topik Pilihan &amp; SEO!</div>'}
   `;
 
   const syncSlotInputs = () => {
@@ -1385,8 +1477,62 @@ function renderPlaybookBody(container) {
     state.playbookPhase = container.querySelector('#pb-phase').value;
   };
 
+  container.querySelector('#tr-refresh')?.addEventListener('click', () => loadWeeklyTrends(true));
+  container.querySelectorAll('[data-tf]').forEach((b) => b.addEventListener('click', () => { state.trendsFilter = b.dataset.tf; renderSchedule(); }));
+
+  container.querySelectorAll('[data-tr-studio]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const t = allTopics.find((x) => x.id === b.dataset.trStudio);
+      if (!t) return;
+      state.studioTrack = t.content_track === 'affiliate' ? 'affiliate' : 'organic';
+      state.studio.source_text = t.sample_hook || t.title;
+      state.studio.topic_title = t.title;
+      state.studio.topic_tag = t.seo?.topic_tag || state.studio.topic_tag;
+      state.studio.pillar = t.pillar === 'alat_tempur' && state.studioTrack === 'organic' ? 'pesantren_tech' : (t.pillar || 'pesantren_tech');
+      state.studio.angle_note = t.hook_angle || '';
+      state.studio.seo = t.seo || null;
+      state.studio.variations = [];
+      toast(`Topik "${t.title.slice(0, 40)}..." dimuat ke Studio beserta SEO-nya!`);
+      switchTab('studio', { studioTrack: state.studioTrack });
+    });
+  });
+
+  container.querySelectorAll('[data-tr-plan]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const t = allTopics.find((x) => x.id === b.dataset.trPlan);
+      if (!t) return;
+      const slotTime = slots[0] || '12:30';
+      const targetDate = t.source === 'calendar' && t.date_label >= wibTodayDateStr(0) ? t.date_label : wibTodayDateStr(1);
+      const schedIso = `${targetDate}T${slotTime}:00+07:00`;
+      b.disabled = true; b.textContent = 'Menjadwalkan...';
+      try {
+        await api('/api/playbook/queue', {
+          method: 'POST',
+          body: JSON.stringify({
+            scheduled_at: schedIso,
+            pillar: t.pillar,
+            content_track: t.content_track || 'organic',
+            goal: t.source_label,
+            topic_title: t.title,
+            hook_angle: t.hook_angle,
+            viral_score: t.viral_score,
+            seo: t.seo,
+          }),
+        });
+        toast(`Topik trend dijadwalkan ke ${fmtDateTimeWib(schedIso)}!`);
+        await loadAllData();
+      } catch (err) {
+        toast(err.message, 'error');
+        b.disabled = false; b.textContent = '+ Jadwalkan';
+      }
+    });
+  });
+
   container.querySelector('#pb-phase').addEventListener('change', (e) => { state.playbookPhase = e.target.value; });
-  container.querySelector('#pb-start').addEventListener('change', (e) => { state.playbookStartDate = e.target.value; });
+  container.querySelector('#pb-start').addEventListener('change', (e) => {
+    state.playbookStartDate = e.target.value;
+    loadWeeklyTrends(false);
+  });
   container.querySelectorAll('[data-slot-i]').forEach((inp) => inp.addEventListener('change', syncSlotInputs));
   container.querySelector('#pb-add-slot')?.addEventListener('click', () => {
     syncSlotInputs();
@@ -1412,18 +1558,27 @@ function renderPlaybookBody(container) {
 
   container.querySelector('#pb-gen').addEventListener('click', async () => {
     syncSlotInputs();
-    const r = await api('/api/playbook/generate', {
-      method: 'POST',
-      body: JSON.stringify({
-        phase: state.playbookPhase,
-        start_date: state.playbookStartDate,
-        slots_wib: state.playbookSlots,
-      }),
-    });
-    state.playbook = r.plan || [];
-    if (state.bootstrap?.settings) state.bootstrap.settings.posting_slots_wib = [...state.playbookSlots];
-    toast(`Rencana ${state.playbook.length} slot tersusun (${state.playbookSlots.join(', ')} WIB)!`);
-    renderSchedule();
+    const btn = container.querySelector('#pb-gen');
+    btn.disabled = true; btn.textContent = 'Menyusun rencana & SEO...';
+    try {
+      const r = await api('/api/playbook/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          phase: state.playbookPhase,
+          start_date: state.playbookStartDate,
+          slots_wib: state.playbookSlots,
+          trend_topics: allTopics,
+        }),
+      });
+      state.playbook = r.plan || [];
+      if (state.bootstrap?.settings) state.bootstrap.settings.posting_slots_wib = [...state.playbookSlots];
+      toast(`Rencana ${state.playbook.length} slot tersusun lengkap dengan skor viral & SEO!`);
+      renderSchedule();
+    } catch (err) {
+      toast(err.message, 'error');
+      btn.disabled = false;
+      btn.textContent = 'Susun Rencana 7 Hari';
+    }
   });
 
   container.querySelectorAll('[data-pb-idx]').forEach((b) => {
@@ -1452,7 +1607,6 @@ function renderPlaybookBody(container) {
       try {
         await api('/api/playbook/queue', { method: 'POST', body: JSON.stringify(slot) });
         ok++;
-        // Gentle spacing so Gemini API doesn't hit burst rate limits
         if (i < state.playbook.length - 1) await new Promise((r) => setTimeout(r, 700));
       } catch { /* skip */ }
     }

@@ -255,11 +255,14 @@ function enforceLimit(text) {
   return out || s.slice(0, 460);
 }
 
-function buildLlmPrompt({ sourceText, pillar, gear, angleNote, mode, settings, topWinningHooks }) {
+function buildLlmPrompt({ sourceText, pillar, gear, angleNote, mode, settings, topWinningHooks, seo = null, topicTitle = '' }) {
   const pillarLabel = PILLAR_LABELS[pillar] || pillar;
   const hookHints = (topWinningHooks || []).slice(0, 3).map((h) => `${h.label} (${h.avgViews} views)`).join(', ');
   const gearBlock = gear
     ? `\nDATA ALAT TEMPUR (gunakan HANYA fakta ini, JANGAN mengarang spesifikasi/harga):\n- Nama: ${gear.name}\n- Kategori: ${gear.category}\n- Harga: ${gear.price_range || 'sesuai toko'}\n- Dipakai untuk: ${gear.usage_note}\n- Kelebihan: ${gear.pros}\n- Kekurangan jujur: ${gear.cons}\n- Link (WAJIB TARUH DI thread_replies[0], DILARANG di main_text): ${gear.affiliate_url || '(belum diisi, jangan buat URL palsu)'}\n`
+    : '';
+  const seoBlock = seo?.primary_keyword
+    ? `\nTARGET SEO THREADS:\n- Topik pilihan: ${topicTitle || seo.primary_keyword}\n- Keyword utama (selipkan natural 1x di post utama): "${seo.primary_keyword}"\n- Keyword turunan (pilih 1-2 yang pas & natural): ${(seo.secondary_keywords || []).join(', ')}\n- Topic tag wajib dipakai: "${seo.topic_tag || ''}"\n`
     : '';
 
   return `Kamu adalah penulis Threads Indonesia kelas atas untuk persona berikut:
@@ -271,7 +274,7 @@ function buildLlmPrompt({ sourceText, pillar, gear, angleNote, mode, settings, t
 - Topik / Pilar target: ${pillarLabel}
 ${hookHints ? `- Pola hook terbaik di data akun sejauh ini: ${hookHints}` : ''}
 ${angleNote ? `- Sudut pandang / ide tambahan dari user: ${angleNote}` : ''}
-${gearBlock}
+${seoBlock}${gearBlock}
 
 TUGAS (Metode ATM — Amati, Tiru STRUKTURNYA, Modifikasi 100% menjadi ORISINAL):
 ${sourceText ? `Amati struktur, ritme baris, jenis hook, dan pancingan diskusi dari postingan referensi berikut:\n"""\n${sourceText}\n"""\nDILARANG menyalin kalimat/frasa mentah dari referensi (kemiripan harus rendah < 25%). Ambil POLA-nya saja dan tulis ulang 100% segar dalam dunia Guru Pesantren × Tech & Audio (ngoding, nyolder, ngedit, alat tempur harian).` : `Buat 3 ide postingan Threads orisinal untuk pilar "${pillarLabel}".`}
@@ -420,6 +423,8 @@ export async function generateAtmVariations({
   mode = 'atm',
   settings = {},
   topWinningHooks = [],
+  seo = null,
+  topicTitle = '',
 }) {
   const avoidWords = String(settings.persona_avoid_words || '')
     .split(',')
@@ -437,7 +442,7 @@ export async function generateAtmVariations({
   let warning = '';
   if (canUseGemini || canUseOpenAi) {
     try {
-      const prompt = buildLlmPrompt({ sourceText, pillar, gear: activeGear, angleNote, mode: isOrganicOnly ? 'organic' : 'gear_review', settings, topWinningHooks });
+      const prompt = buildLlmPrompt({ sourceText, pillar, gear: activeGear, angleNote, mode: isOrganicOnly ? 'organic' : 'gear_review', settings, topWinningHooks, seo, topicTitle });
       const rawJson = canUseGemini
         ? await callGemini(prompt, settings)
         : await callOpenAiCompatible(prompt, settings);
@@ -539,7 +544,7 @@ export function quickRewrite({ mainText, replies = [], action = 'lebih_santai', 
  * - 'hybrid': ~80% Organic / ~20% Affiliate
  * - 'affiliate_push': ~50% Organic / ~50% Affiliate
  */
-export function generateWeeklyPlan({ swipePosts = [], gearItems = [], settings = {}, analyticsSummary = null, phase = null, startDateStr = '', customSlots = null }) {
+export function generateWeeklyPlan({ swipePosts = [], gearItems = [], settings = {}, analyticsSummary = null, phase = null, startDateStr = '', customSlots = null, trendTopics = [] }) {
   const activePhase = phase || settings.account_phase || 'follower_first';
   const rawSlots = Array.isArray(customSlots) && customSlots.length
     ? customSlots
@@ -648,6 +653,7 @@ export function generateWeeklyPlan({ swipePosts = [], gearItems = [], settings =
   }
 
   const usedSwipes = new Set();
+  const usedTopics = new Set();
   let gearCursor = 0;
 
   return dayGroups.map((entry) => {
@@ -655,8 +661,24 @@ export function generateWeeklyPlan({ swipePosts = [], gearItems = [], settings =
     const yyyy = dt.getUTCFullYear();
     const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
     const dd = String(dt.getUTCDate()).padStart(2, '0');
+    const dateLabel = `${yyyy}-${mm}-${dd}`;
     const timeStr = slots[entry.slotIdx];
-    const scheduledWib = `${yyyy}-${mm}-${dd}T${timeStr}:00+07:00`;
+    const scheduledWib = `${dateLabel}T${timeStr}:00+07:00`;
+
+    // Match best viral/SEO topic (calendar moments matching exact day first, then unused niche/Google trends)
+    let chosenTopic = null;
+    if (Array.isArray(trendTopics) && trendTopics.length) {
+      if (entry.slotIdx === 0) {
+        chosenTopic = trendTopics.find((t) => t.source === 'calendar' && t.date_label === dateLabel && !usedTopics.has(t.id));
+      }
+      if (!chosenTopic) {
+        chosenTopic = trendTopics.find((t) => !usedTopics.has(t.id) && t.pillar === entry.pillar);
+      }
+      if (!chosenTopic) {
+        chosenTopic = trendTopics.find((t) => !usedTopics.has(t.id));
+      }
+      if (chosenTopic) usedTopics.add(chosenTopic.id);
+    }
 
     // Match swipe by both track and pillar first so organic slots never pull affiliate swipes
     const trackPool = swipePosts.filter((s) => (s.content_track || 'organic') === entry.track);
@@ -677,14 +699,21 @@ export function generateWeeklyPlan({ swipePosts = [], gearItems = [], settings =
 
     return {
       scheduled_at: scheduledWib,
-      date_label: `${yyyy}-${mm}-${dd}`,
+      date_label: dateLabel,
       time_wib: timeStr,
-      pillar: entry.pillar,
-      pillar_label: PILLAR_LABELS[entry.pillar] || entry.pillar,
+      pillar: chosenTopic?.pillar && entry.track === 'organic' ? chosenTopic.pillar : entry.pillar,
+      pillar_label: PILLAR_LABELS[chosenTopic?.pillar && entry.track === 'organic' ? chosenTopic.pillar : entry.pillar] || entry.pillar,
       content_track: entry.track,
       goal: entry.goal,
       swipe_id: chosenSwipe?.id || '',
-      swipe_preview: chosenSwipe ? chosenSwipe.text.slice(0, 95) : '',
+      swipe_preview: chosenTopic ? chosenTopic.title : (chosenSwipe ? chosenSwipe.text.slice(0, 95) : ''),
+      topic_title: chosenTopic?.title || '',
+      topic_source: chosenTopic?.source || '',
+      topic_source_label: chosenTopic?.source_label || '',
+      traffic_label: chosenTopic?.traffic_label || '',
+      viral_score: chosenTopic?.viral_score || chosenSwipe?.viral_score || 78,
+      seo: chosenTopic?.seo || null,
+      hook_angle: chosenTopic?.hook_angle || '',
       hook_type: chosenSwipe?.hook_type || 'kontras_identitas',
       gear_id: chosenGear?.id || '',
       gear_name: chosenGear?.name || '',

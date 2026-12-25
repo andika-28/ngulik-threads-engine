@@ -55,6 +55,7 @@ import {
   validateTopicTag,
 } from './analyzer.js';
 import { generateAtmVariations, generateWeeklyPlan, quickRewrite, testAiProvider } from './remixer.js';
+import { getWeeklyTopicRecommendations } from './trends.js';
 import {
   ThreadsApiClient,
   buildOAuthAuthorizeUrl,
@@ -672,6 +673,8 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
           mode: isOrganic ? 'organic' : 'gear_review',
           settings,
           topWinningHooks: analytics.byHook || [],
+          seo: body.seo || null,
+          topicTitle: body.topic_title || '',
         });
         return sendJson(res, 200, { ...result, swipe_id: swipe?.id || '', source_text: sourceText });
       }
@@ -999,6 +1002,14 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
         return sendJson(res, 200, out);
       }
 
+      // --- Weekly Viral Topics (Google Trends ID + Hari Besar + Hijri + Niche SEO) ---
+      if (pathname === '/api/trends/weekly' && method === 'GET') {
+        const startDateStr = reqUrl.searchParams.get('start_date') || '';
+        const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
+        const out = await getWeeklyTopicRecommendations({ startDateStr, forceRefresh });
+        return sendJson(res, 200, out);
+      }
+
       // --- Playbook 7 Hari ---
       if (pathname === '/api/playbook/generate' && method === 'POST') {
         const body = await readJsonBody(req);
@@ -1012,16 +1023,29 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
           const cleanSlots = customSlots.map((x) => String(x || '').trim()).filter((x) => /^\d{2}:\d{2}$/.test(x)).slice(0, 4);
           if (cleanSlots.length) saveSettings({ posting_slots_wib: cleanSlots }, db);
         }
+        const startDateStr = String(body.start_date || '').trim();
+        let trendTopics = Array.isArray(body.trend_topics) && body.trend_topics.length ? body.trend_topics : [];
+        let trendsMeta = null;
+        if (!trendTopics.length) {
+          try {
+            const tr = await getWeeklyTopicRecommendations({ startDateStr });
+            trendTopics = tr.topics || [];
+            trendsMeta = tr.meta || null;
+          } catch {
+            // graceful fallback if offline
+          }
+        }
         const plan = generateWeeklyPlan({
           swipePosts: swipes,
           gearItems: gear,
           settings: getSettings(db),
           analyticsSummary: analytics,
           phase,
-          startDateStr: String(body.start_date || '').trim(),
+          startDateStr,
           customSlots,
+          trendTopics,
         });
-        return sendJson(res, 200, { plan, phase });
+        return sendJson(res, 200, { plan, phase, trends_meta: trendsMeta });
       }
       if (pathname === '/api/playbook/queue' && method === 'POST') {
         const body = await readJsonBody(req);
@@ -1029,15 +1053,19 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
         const swipe = body.swipe_id ? serializeSwipeRow(db.prepare('SELECT * FROM swipe_posts WHERE id = ?').get(body.swipe_id)) : null;
         const track = body.content_track === 'affiliate' ? 'affiliate' : 'organic';
         const gear = (track === 'affiliate' && body.gear_id) ? db.prepare('SELECT * FROM gear_items WHERE id = ?').get(body.gear_id) : null;
+        const angleNote = [body.topic_title, body.hook_angle, body.goal].filter(Boolean).join(' — ');
         const gen = await generateAtmVariations({
-          sourceText: swipe?.text || '',
+          sourceText: swipe?.text || body.topic_title || '',
           pillar: body.pillar || swipe?.pillar || 'pesantren_tech',
           gear,
-          angleNote: body.goal || '',
+          angleNote,
           mode: track === 'affiliate' ? 'gear_review' : 'organic',
           settings,
+          seo: body.seo || null,
+          topicTitle: body.topic_title || '',
         });
         const best = gen.variations[0];
+        const topicTag = validateTopicTag(body.seo?.topic_tag || best.topic_tag || '').value || best.topic_tag;
         const id = newId('drf');
         const nowIso = new Date().toISOString();
         db.prepare(`
@@ -1054,15 +1082,15 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
           best.pillar,
           track,
           best.hook_type,
-          best.topic_tag,
+          topicTag,
           best.main_text,
           JSON.stringify(best.thread_replies || []),
           best.similarity_score || 0,
-          best.viral_score || 0,
+          body.viral_score || best.viral_score || 0,
           JSON.stringify(best.score_breakdown || {}),
           best.char_stats?.utf8Bytes || 0,
           body.scheduled_at || '',
-          `Playbook: ${body.goal || ''}`,
+          `Playbook: ${body.topic_title || body.goal || ''}${body.seo?.primary_keyword ? ` | SEO: ${body.seo.primary_keyword}` : ''}`,
           nowIso,
           nowIso,
         );

@@ -638,6 +638,40 @@ td.num { font-family: var(--font-mono); text-align: right; white-space: nowrap; 
   vertical-align: middle;
 }
 
+/* Weekly Viral Topics & SEO Cards */
+.trend-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 12px; }
+.trend-card {
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trend-card:hover { border-color: var(--border-strong); }
+.seo-box {
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.seo-box strong { color: var(--cyan); }
+.viral-pill {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--emerald-dim);
+  color: var(--emerald);
+  border: 1px solid rgba(34, 197, 139, 0.3);
+  white-space: nowrap;
+}
+.viral-pill.mid { background: var(--amber-dim); color: var(--amber); border-color: rgba(245, 166, 35, 0.32); }
+
 /* Logs */
 .log-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; font-family: var(--font-mono); font-size: 12px; }
 .log-row { padding: 8px 10px; border-radius: 7px; background: var(--bg-soft); border: 1px solid var(--border); display: flex; gap: 10px; align-items: baseline; }
