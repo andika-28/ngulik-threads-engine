@@ -1190,8 +1190,8 @@ function renderQueueBody(container, dry) {
 
   container.querySelector('#q-restore-all')?.addEventListener('click', async () => {
     try {
-      const r = await api('/api/drafts/restore-dry-run', { method: 'POST', body: JSON.stringify({ reassign_slots: false }) });
-      toast(`${r.restored} post dikembalikan ke antrean TERJADWAL!`);
+      const r = await api('/api/drafts/restore-dry-run', { method: 'POST', body: JSON.stringify({ reassign_slots: true }) });
+      toast(`${r.restored} post dikembalikan & disusun ulang rapi ke slot WIB berikutnya!`);
       await loadAllData();
     } catch (err) { toast(err.message, 'error'); }
   });
