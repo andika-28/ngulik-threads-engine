@@ -284,6 +284,7 @@ export async function publishDraftNow(draftId, db = getDb(), { forceDryRun = nul
     if (String(err.message).includes('Kuota publishing Threads penuh')) throw err;
   }
 
+  let rootSaved = false;
   try {
     const result = await client.publishThread({
       main_text: draft.main_text,
@@ -291,33 +292,59 @@ export async function publishDraftNow(draftId, db = getDb(), { forceDryRun = nul
       topic_tag: draft.topic_tag || '',
       reply_control: draft.reply_control || 'everyone',
       media_urls: draft.media_urls || [],
-      replyDelayMs: Math.max(Number(settings.automation_auto_reply_delay_sec || 3), 1) * 1000,
+      replyDelayMs: Math.max(Number(settings.automation_auto_reply_delay_sec || 5), 4) * 1000,
+      onRootPublished: async (root) => {
+        // Persist root immediately so a later reply failure can NEVER trigger a duplicate root post!
+        db.prepare(`
+          UPDATE draft_posts
+          SET status = 'published', published_at = ?, published_threads_id = ?, published_permalink = ?,
+              publish_error = '', is_dry_run = 0, updated_at = ?
+          WHERE id = ?
+        `).run(nowIso, root.id, root.permalink || '', nowIso, draft.id);
+        rootSaved = true;
+      },
     });
 
     const replyIds = result.replies.map((r) => r.id);
+    const partialErr = (result.replyErrors || []).join('; ');
     db.prepare(`
       UPDATE draft_posts
       SET status = 'published', published_at = ?, published_threads_id = ?, published_permalink = ?,
-          published_reply_ids_json = ?, publish_error = '', is_dry_run = 0, updated_at = ?
+          published_reply_ids_json = ?, publish_error = ?, is_dry_run = 0, updated_at = ?
       WHERE id = ?
-    `).run(nowIso, result.root.id, result.root.permalink || '', JSON.stringify(replyIds), nowIso, draft.id);
+    `).run(nowIso, result.root.id, result.root.permalink || '', JSON.stringify(replyIds), partialErr, nowIso, draft.id);
 
     if (draft.gear_id) {
       db.prepare('UPDATE gear_items SET times_promoted = times_promoted + 1 WHERE id = ?').run(draft.gear_id);
     }
 
-    logEvent('publish_live', `[LIVE] Terbit di Threads: "${draft.main_text.slice(0, 55)}..." + ${replyIds.length} balasan.`, 'success', {
-      draftId: draft.id,
-      threadsId: result.root.id,
-      permalink: result.root.permalink || '',
-    }, db);
+    logEvent(
+      'publish_live',
+      partialErr
+        ? `[LIVE PARSIAL] Post utama terbit, namun ${partialErr}`
+        : `[LIVE] Terbit di Threads: "${draft.main_text.slice(0, 55)}..." + ${replyIds.length} balasan.`,
+      partialErr ? 'warn' : 'success',
+      {
+        draftId: draft.id,
+        threadsId: result.root.id,
+        permalink: result.root.permalink || '',
+        replyErrors: result.replyErrors || [],
+      },
+      db,
+    );
 
-    return { dryRun: false, id: result.root.id, replies: replyIds, permalink: result.root.permalink || '' };
+    return { dryRun: false, id: result.root.id, replies: replyIds, replyErrors: result.replyErrors || [], permalink: result.root.permalink || '' };
   } catch (err) {
-    db.prepare(`
-      UPDATE draft_posts SET status = 'failed', publish_error = ?, updated_at = ? WHERE id = ?
-    `).run(err.message, nowIso, draft.id);
-    logEvent('publish_error', `Gagal publish draf ${draft.id}: ${err.message}`, 'error', { draftId: draft.id }, db);
+    if (!rootSaved) {
+      db.prepare(`
+        UPDATE draft_posts SET status = 'failed', publish_error = ?, updated_at = ? WHERE id = ?
+      `).run(err.message, nowIso, draft.id);
+    } else {
+      db.prepare(`
+        UPDATE draft_posts SET publish_error = ?, updated_at = ? WHERE id = ?
+      `).run(`Post utama sudah terbit, tetapi balasan gagal: ${err.message}`, nowIso, draft.id);
+    }
+    logEvent('publish_error', `Gagal publish draf ${draft.id}: ${err.message}`, 'error', { draftId: draft.id, rootSaved }, db);
     throw err;
   }
 }

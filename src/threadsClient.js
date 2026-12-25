@@ -304,9 +304,18 @@ export class ThreadsApiClient {
     return res.data || [];
   }
 
-  async waitForContainerReady(containerId, maxAttempts = 6) {
+  async waitForContainerReady(containerId, maxAttempts = 12) {
     for (let i = 0; i < maxAttempts; i++) {
-      const st = await this.request(`/${containerId}`, { params: { fields: 'status,error_message' } });
+      let st;
+      try {
+        st = await this.request(`/${containerId}`, { params: { fields: 'status,error_message' } });
+      } catch (err) {
+        if (/does not exist|not found|transient/i.test(String(err.message || '')) && i < maxAttempts - 1) {
+          await new Promise((r) => setTimeout(r, 1500));
+          continue;
+        }
+        throw err;
+      }
       if (!st.status || st.status === 'FINISHED' || st.status === 'PUBLISHED') return st;
       if (st.status === 'ERROR' || st.status === 'EXPIRED') {
         throw new Error(`Container gagal diproses: ${st.error_message || st.status}`);
@@ -314,6 +323,24 @@ export class ThreadsApiClient {
       await new Promise((r) => setTimeout(r, 1500));
     }
     return { status: 'FINISHED' };
+  }
+
+  async publishContainerWithRetry(uid, containerId, maxRetries = 3) {
+    let lastErr;
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      try {
+        return await this.request(`/${uid}/threads_publish`, {
+          method: 'POST',
+          body: { creation_id: containerId },
+        });
+      } catch (err) {
+        lastErr = err;
+        const transient = /does not exist|not ready|try again|temporarily|in progress/i.test(String(err.message || ''));
+        if (!transient || attempt === maxRetries - 1) throw err;
+        await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
   }
 
   async createAndPublishSingle({ text, reply_to_id = '', topic_tag = '', reply_control = '', media_urls = [] }) {
@@ -363,14 +390,22 @@ export class ThreadsApiClient {
       body.media_type = 'TEXT';
     }
 
-    const container = await this.request(`/${uid}/threads`, { method: 'POST', body });
-    if (body.media_type !== 'TEXT') {
-      await this.waitForContainerReady(container.id);
+    let container;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        container = await this.request(`/${uid}/threads`, { method: 'POST', body });
+        break;
+      } catch (err) {
+        const transient = Boolean(reply_to_id) && /does not exist|not found|try again/i.test(String(err.message || ''));
+        if (!transient || attempt === 2) throw err;
+        await new Promise((r) => setTimeout(r, 2500 * (attempt + 1)));
+      }
     }
-    const published = await this.request(`/${uid}/threads_publish`, {
-      method: 'POST',
-      body: { creation_id: container.id },
-    });
+
+    // Meta Threads containers (even media_type=TEXT replies) often start IN_PROGRESS.
+    // Always wait until FINISHED before calling threads_publish.
+    await this.waitForContainerReady(container.id);
+    const published = await this.publishContainerWithRetry(uid, container.id);
 
     let permalink = '';
     try {
@@ -385,7 +420,7 @@ export class ThreadsApiClient {
   /**
    * Publishes root post + sequential reply chain (for utas or Reply #1 affiliate link).
    */
-  async publishThread({ main_text, thread_replies = [], topic_tag = '', reply_control = '', media_urls = [], replyDelayMs = 3500 }) {
+  async publishThread({ main_text, thread_replies = [], topic_tag = '', reply_control = '', media_urls = [], replyDelayMs = 5000, onRootPublished = null }) {
     const root = await this.createAndPublishSingle({
       text: main_text,
       topic_tag,
@@ -393,23 +428,35 @@ export class ThreadsApiClient {
       media_urls,
     });
 
+    if (typeof onRootPublished === 'function') {
+      await onRootPublished(root);
+    }
+
     const replyResults = [];
+    const replyErrors = [];
     let parentId = root.id;
     const replies = (Array.isArray(thread_replies) ? thread_replies : []).map((r) => String(r || '').trim()).filter(Boolean);
 
-    for (const rText of replies) {
+    for (let i = 0; i < replies.length; i++) {
+      const rText = replies[i];
       if (replyDelayMs > 0) await new Promise((r) => setTimeout(r, replyDelayMs));
-      const rep = await this.createAndPublishSingle({
-        text: rText,
-        reply_to_id: parentId,
-      });
-      replyResults.push(rep);
-      parentId = rep.id;
+      try {
+        const rep = await this.createAndPublishSingle({
+          text: rText,
+          reply_to_id: parentId,
+        });
+        replyResults.push(rep);
+        parentId = rep.id;
+      } catch (err) {
+        replyErrors.push(`Balasan #${i + 1} gagal: ${err.message}`);
+        break;
+      }
     }
 
     return {
       root,
       replies: replyResults,
+      replyErrors,
     };
   }
 }
