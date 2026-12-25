@@ -3,142 +3,599 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Login — NgulikThreads</title>
+  <title>Masuk — NgulikThreads</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
   <style>
+    html, body { height: 100%; }
     body {
       min-height: 100vh;
-      display: grid;
-      place-items: center;
-      padding: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
       background:
-        radial-gradient(620px 360px at 15% 10%, rgba(34, 197, 139, 0.14), transparent 70%),
-        radial-gradient(520px 320px at 88% 85%, rgba(245, 166, 35, 0.11), transparent 70%),
+        radial-gradient(680px 400px at 12% 8%, rgba(34, 197, 139, 0.14), transparent 68%),
+        radial-gradient(560px 360px at 88% 92%, rgba(245, 166, 35, 0.11), transparent 68%),
         var(--bg);
     }
-    .auth-card {
-      width: min(430px, 100%);
+
+    .login-shell {
+      width: min(920px, 100%);
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
       background: var(--surface);
       border: 1px solid var(--border-strong);
-      border-radius: 18px;
-      padding: 28px 26px;
+      border-radius: 20px;
+      overflow: hidden;
       box-shadow: var(--shadow);
     }
-    .auth-brand {
+
+    /* Left editorial showcase */
+    .login-hero {
+      padding: 40px 36px;
+      background:
+        linear-gradient(160deg, rgba(34, 197, 139, 0.08), transparent 52%),
+        linear-gradient(340deg, rgba(245, 166, 35, 0.06), transparent 48%),
+        var(--bg-soft);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 28px;
+      position: relative;
+    }
+
+    .hero-brand {
       display: flex;
       align-items: center;
       gap: 12px;
+    }
+    .hero-brand .brand-mark { width: 42px; height: 42px; border-radius: 12px; }
+    .hero-brand .brand-name { font-size: 17px; }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--emerald);
+      background: var(--emerald-dim);
+      border: 1px solid rgba(34, 197, 139, 0.25);
+      border-radius: 999px;
+      padding: 4px 10px;
+      margin-bottom: 14px;
+    }
+
+    .hero-headline {
+      margin: 0 0 12px;
+      font-size: 28px;
+      font-weight: 800;
+      line-height: 1.2;
+      letter-spacing: -0.03em;
+    }
+    .hero-desc {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .hero-wave {
+      margin: 22px 0 6px;
+      width: 100%;
+      height: 44px;
+      opacity: 0.85;
+    }
+
+    .hero-features {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .hero-features li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 13px;
+      color: var(--text);
+    }
+    .feat-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 7px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      color: var(--emerald);
+      font-size: 12px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .feat-dot.amber { color: var(--amber); }
+    .feat-dot.cyan { color: var(--cyan); }
+    .hero-features small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+
+    /* Right form panel */
+    .login-pane {
+      padding: 36px 34px 30px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      position: relative;
+    }
+
+    .pane-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
       margin-bottom: 22px;
     }
-    .auth-title { margin: 0 0 6px; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
-    .auth-sub { margin: 0 0 20px; font-size: 13px; color: var(--muted); }
-    .auth-err {
+    .mobile-brand { display: none; align-items: center; gap: 10px; }
+
+    .mode-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--emerald-dim);
+      color: var(--emerald);
+      border: 1px solid rgba(34, 197, 139, 0.25);
+    }
+    .mode-badge.setup {
+      background: var(--amber-dim);
+      color: var(--amber);
+      border-color: rgba(245, 166, 35, 0.3);
+    }
+
+    .auth-title { margin: 0 0 6px; font-size: 22px; font-weight: 800; letter-spacing: -0.025em; }
+    .auth-sub { margin: 0 0 22px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+
+    .auth-alert {
       display: none;
       padding: 10px 12px;
       border-radius: var(--radius-sm);
-      background: var(--rose-dim);
-      border: 1px solid rgba(251, 113, 133, 0.35);
-      color: var(--rose);
       font-size: 12.5px;
       margin-bottom: 14px;
+      line-height: 1.45;
     }
-    .auth-err.show { display: block; }
-    .auth-foot { margin-top: 18px; font-size: 11.5px; color: var(--muted); text-align: center; }
+    .auth-alert.show { display: block; }
+    .auth-alert.err {
+      background: var(--rose-dim);
+      border: 1px solid rgba(251, 113, 133, 0.38);
+      color: var(--rose);
+    }
+    .auth-alert.ok {
+      background: var(--emerald-dim);
+      border: 1px solid rgba(34, 197, 139, 0.38);
+      color: var(--emerald);
+    }
+
+    .input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .input-wrap input {
+      padding: 11px 42px 11px 13px;
+      font-size: 14px;
+    }
+    .field input.plain-input {
+      padding: 11px 13px;
+      font-size: 14px;
+    }
+    .pw-toggle {
+      position: absolute;
+      right: 6px;
+      width: 32px;
+      height: 32px;
+      border: none;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .pw-toggle:hover { background: var(--surface-2); color: var(--text); }
+
+    .caps-hint {
+      display: none;
+      font-size: 11.5px;
+      color: var(--amber);
+      margin-top: 4px;
+    }
+    .caps-hint.show { display: block; }
+
+    .strength-wrap { margin-top: 6px; }
+    .strength-bars {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 5px;
+      margin-bottom: 4px;
+    }
+    .strength-seg {
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border-strong);
+      transition: background 0.2s ease;
+    }
+    .strength-label { font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
+
+    .auth-submit {
+      width: 100%;
+      padding: 12px 16px;
+      font-size: 14px;
+      margin-top: 8px;
+    }
+
+    .alt-action {
+      margin-top: 14px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .alt-action a {
+      color: var(--emerald);
+      text-decoration: none;
+      font-weight: 700;
+    }
+    .alt-action a:hover { text-decoration: underline; }
+
+    .auth-foot {
+      margin-top: 22px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+    .sec-tag {
+      font-family: var(--font-mono);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .already-box {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    @media (max-width: 780px) {
+      .login-shell { grid-template-columns: 1fr; max-width: 440px; }
+      .login-hero { display: none; }
+      .mobile-brand { display: flex; }
+      .login-pane { padding: 28px 22px 24px; }
+    }
   </style>
 </head>
 <body>
-  <main class="auth-card">
-    <div class="auth-brand">
-      <div class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 28 28" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
-          <path d="M5 18c2-8 5-8 7 0s5 8 7 0 3-4 4-4" />
-          <circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none" />
-          <circle cx="20" cy="8" r="2.2" fill="currentColor" stroke="none" />
+  <main class="login-shell">
+    <!-- Left showcase -->
+    <section class="login-hero" aria-label="Tentang NgulikThreads">
+      <div>
+        <div class="hero-brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 28 28" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M5 18c2-8 5-8 7 0s5 8 7 0 3-4 4-4" />
+              <circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none" />
+              <circle cx="20" cy="8" r="2.2" fill="currentColor" stroke="none" />
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">NgulikThreads</div>
+            <div class="brand-sub">Pesantren × Tech &amp; Audio</div>
+          </div>
+        </div>
+
+        <div style="margin-top:34px;">
+          <span class="hero-eyebrow">● Studio Otomasi Threads</span>
+          <h2 class="hero-headline">Siang ngajar santri.<br />Malam ngoding, nyolder &amp; ngedit.</h2>
+          <p class="hero-desc">Ubah pola postingan terbaik menjadi konten orisinal, jadwalkan utas otomatis 24 jam, dan baca data pertumbuhan follower langsung dari satu meja kerja.</p>
+        </div>
+
+        <svg class="hero-wave" viewBox="0 0 360 44" fill="none" aria-hidden="true">
+          <path d="M0 24 C22 8, 44 40, 66 24 C88 8, 110 40, 132 24 C154 8, 176 40, 198 24 C220 8, 242 40, 264 24 C286 8, 308 40, 330 24 C342 16, 351 20, 360 24" stroke="var(--emerald)" stroke-width="2" stroke-linecap="round" />
+          <path d="M0 24 C28 38, 56 10, 84 24 C112 38, 140 10, 168 24 C196 38, 224 10, 252 24 C280 38, 308 10, 336 24 L360 24" stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="4 4" opacity="0.7" />
         </svg>
       </div>
-      <div>
-        <div class="brand-name">NgulikThreads</div>
-        <div class="brand-sub">Pesantren × Tech &amp; Audio</div>
-      </div>
-    </div>
 
-    <h1 class="auth-title" id="auth-title">Masuk ke Dashboard</h1>
-    <p class="auth-sub" id="auth-sub">Lindungi API key Gemini &amp; otomasi Threads-mu.</p>
+      <ul class="hero-features">
+        <li>
+          <span class="feat-dot">✦</span>
+          <div><strong>Jalur Organik Terpisah</strong><small>Fokus cari follower dulu tanpa tercampur link affiliate.</small></div>
+        </li>
+        <li>
+          <span class="feat-dot amber">⌘</span>
+          <div><strong>Gemini AI + Guard Anti-Copy</strong><small>3 variasi tulisan orisinal dengan cek kemiripan otomatis.</small></div>
+        </li>
+        <li>
+          <span class="feat-dot cyan">◷</span>
+          <div><strong>API Resmi Meta Threads</strong><small>Publikasi utas &amp; baca insights langsung di VPS 24 jam.</small></div>
+        </li>
+      </ul>
+    </section>
 
-    <div class="auth-err" id="auth-err" role="alert"></div>
+    <!-- Right auth pane -->
+    <section class="login-pane">
+      <div class="pane-top">
+        <div class="mobile-brand">
+          <div class="brand-mark" style="width:34px;height:34px;" aria-hidden="true">
+            <svg viewBox="0 0 28 28" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+              <path d="M5 18c2-8 5-8 7 0s5 8 7 0 3-4 4-4" />
+              <circle cx="8" cy="8" r="2.2" fill="currentColor" stroke="none" />
+              <circle cx="20" cy="8" r="2.2" fill="currentColor" stroke="none" />
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name" style="font-size:14.5px;">NgulikThreads</div>
+            <div class="brand-sub" style="font-size:10.5px;">Pesantren × Tech &amp; Audio</div>
+          </div>
+        </div>
+        <span class="mode-badge" id="mode-badge">Akses Aman</span>
+        <button class="btn-ghost-sm" id="btn-theme" type="button" aria-label="Ganti tema">Tema</button>
+      </div>
 
-    <form id="auth-form" autocomplete="on">
-      <div class="field">
-        <label for="auth-user">Username Admin</label>
-        <input type="text" id="auth-user" name="username" placeholder="admin" required autocomplete="username" />
-      </div>
-      <div class="field">
-        <label for="auth-pass">Password</label>
-        <input type="password" id="auth-pass" name="password" placeholder="Minimal 8 karakter" required autocomplete="current-password" />
-      </div>
-      <div class="field hidden" id="confirm-wrap">
-        <label for="auth-pass2">Ulangi Password</label>
-        <input type="password" id="auth-pass2" name="confirmPassword" placeholder="Ketik ulang password" autocomplete="new-password" />
-      </div>
-      <button class="btn btn-primary" id="auth-submit" type="submit" style="width:100%;margin-top:6px;">Masuk</button>
-    </form>
+      <h1 class="auth-title" id="auth-title">Masuk ke Dashboard</h1>
+      <p class="auth-sub" id="auth-sub">Masukkan username &amp; password admin untuk mengakses API key dan jadwal otomasi Threads.</p>
 
-    <div class="auth-foot">Sesi aman (HttpOnly Cookie · 7 hari) · Password di-hash dengan scrypt</div>
+      <div class="auth-alert err" id="auth-err" role="alert"></div>
+      <div class="auth-alert ok" id="auth-ok" role="status"></div>
+
+      <!-- Already logged in view -->
+      <div class="already-box hidden" id="already-box">
+        <p class="small-muted" id="already-text" style="margin:0;">Kamu sudah masuk.</p>
+        <a class="btn btn-primary auth-submit" href="/">Buka Dashboard</a>
+        <button class="btn btn-secondary" id="already-logout" type="button" style="width:100%;">Keluar dari Sesi</button>
+      </div>
+
+      <!-- Login / Setup Form -->
+      <form id="auth-form" autocomplete="on" novalidate>
+        <div class="field">
+          <label for="auth-user">Username Admin</label>
+          <input class="plain-input" type="text" id="auth-user" name="username" placeholder="cth: admin" required autocomplete="username" autocapitalize="none" spellcheck="false" />
+        </div>
+
+        <div class="field">
+          <label for="auth-pass">Password</label>
+          <div class="input-wrap">
+            <input type="password" id="auth-pass" name="password" placeholder="Masukkan password" required autocomplete="current-password" />
+            <button class="pw-toggle" type="button" data-toggle-pw="auth-pass" aria-label="Tampilkan atau sembunyikan password">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </button>
+          </div>
+          <div class="caps-hint" id="caps-hint">Caps Lock sedang aktif</div>
+          <div class="strength-wrap hidden" id="strength-wrap">
+            <div class="strength-bars">
+              <div class="strength-seg"></div>
+              <div class="strength-seg"></div>
+              <div class="strength-seg"></div>
+              <div class="strength-seg"></div>
+            </div>
+            <span class="strength-label" id="strength-label">Minimal 8 karakter</span>
+          </div>
+        </div>
+
+        <div class="field hidden" id="confirm-wrap">
+          <label for="auth-pass2">Ulangi Password</label>
+          <div class="input-wrap">
+            <input type="password" id="auth-pass2" name="confirmPassword" placeholder="Ketik ulang password" autocomplete="new-password" />
+            <button class="pw-toggle" type="button" data-toggle-pw="auth-pass2" aria-label="Tampilkan atau sembunyikan konfirmasi password">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </button>
+          </div>
+          <div class="small-muted" id="match-hint" style="margin-top:4px;"></div>
+        </div>
+
+        <button class="btn btn-primary auth-submit" id="auth-submit" type="submit">Masuk ke Dashboard</button>
+
+        <div class="alt-action hidden" id="local-skip">
+          Server lokal belum dikunci · <a href="/">Kembali ke Dashboard →</a>
+        </div>
+      </form>
+
+      <div class="auth-foot">
+        <span class="sec-tag">🔒 scrypt · HttpOnly Cookie</span>
+        <span class="sec-tag">Rate limit 10x / 15m</span>
+      </div>
+    </section>
   </main>
 
   <script>
+    const savedTheme = localStorage.getItem('ngulik_theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') {
+      document.documentElement.setAttribute('data-theme', savedTheme);
+    }
+
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      const root = document.documentElement;
+      const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      root.setAttribute('data-theme', next);
+      localStorage.setItem('ngulik_theme', next);
+    });
+
     const errBox = document.getElementById('auth-err');
+    const okBox = document.getElementById('auth-ok');
     const titleEl = document.getElementById('auth-title');
     const subEl = document.getElementById('auth-sub');
-    const confirmWrap = document.getElementById('confirm-wrap');
+    const badgeEl = document.getElementById('mode-badge');
+    const formEl = document.getElementById('auth-form');
+    const alreadyBox = document.getElementById('already-box');
+    const userInput = document.getElementById('auth-user');
     const passInput = document.getElementById('auth-pass');
+    const pass2Input = document.getElementById('auth-pass2');
+    const confirmWrap = document.getElementById('confirm-wrap');
+    const strengthWrap = document.getElementById('strength-wrap');
+    const strengthLabel = document.getElementById('strength-label');
+    const strengthSegs = Array.from(document.querySelectorAll('.strength-seg'));
+    const matchHint = document.getElementById('match-hint');
+    const capsHint = document.getElementById('caps-hint');
+    const localSkip = document.getElementById('local-skip');
     const submitBtn = document.getElementById('auth-submit');
+
     let isSetupMode = false;
 
     function showErr(msg) {
+      okBox.classList.remove('show');
       errBox.textContent = msg;
       errBox.classList.add('show');
     }
+
+    function showOk(msg) {
+      errBox.classList.remove('show');
+      okBox.textContent = msg;
+      okBox.classList.add('show');
+    }
+
+    // Show/hide password toggles
+    const eyeOpen = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const eyeOff = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.9 17.9A10.7 10.7 0 0 1 12 19c-6.4 0-10-7-10-7a18.5 18.5 0 0 1 5.1-5.9"/><path d="M9.9 4.2A10 10 0 0 1 12 4c6.4 0 10 7 10 7a18.7 18.7 0 0 1-2.2 3.2"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+
+    document.querySelectorAll('[data-toggle-pw]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const inp = document.getElementById(btn.dataset.togglePw);
+        const hidden = inp.type === 'password';
+        inp.type = hidden ? 'text' : 'password';
+        btn.innerHTML = hidden ? eyeOff : eyeOpen;
+        inp.focus();
+      });
+    });
+
+    // Caps Lock detection
+    [passInput, pass2Input].forEach((inp) => {
+      inp.addEventListener('keyup', (e) => {
+        if (typeof e.getModifierState === 'function') {
+          capsHint.classList.toggle('show', e.getModifierState('CapsLock'));
+        }
+      });
+      inp.addEventListener('blur', () => capsHint.classList.remove('show'));
+    });
+
+    // Password strength (setup mode)
+    function updateStrength() {
+      if (!isSetupMode) return;
+      const pw = passInput.value;
+      let score = 0;
+      if (pw.length >= 8) score++;
+      if (pw.length >= 12) score++;
+      if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score++;
+      if (/\d/.test(pw) || /[^a-zA-Z0-9]/.test(pw)) score++;
+      const colors = ['var(--rose)', 'var(--amber)', 'var(--cyan)', 'var(--emerald)'];
+      const labels = ['Terlalu lemah', 'Cukup — tambah angka/huruf besar', 'Bagus', 'Kuat & aman'];
+      strengthSegs.forEach((seg, i) => {
+        seg.style.background = i < score ? colors[Math.max(0, score - 1)] : 'var(--border-strong)';
+      });
+      strengthLabel.textContent = pw.length === 0 ? 'Minimal 8 karakter' : labels[Math.max(0, score - 1)];
+      updateMatchHint();
+    }
+
+    function updateMatchHint() {
+      if (!isSetupMode || !pass2Input.value) { matchHint.textContent = ''; return; }
+      if (passInput.value === pass2Input.value) {
+        matchHint.textContent = '✓ Password cocok';
+        matchHint.style.color = 'var(--emerald)';
+      } else {
+        matchHint.textContent = 'Password belum cocok';
+        matchHint.style.color = 'var(--rose)';
+      }
+    }
+
+    passInput.addEventListener('input', updateStrength);
+    pass2Input.addEventListener('input', updateMatchHint);
+
+    document.getElementById('already-logout').addEventListener('click', async () => {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      window.location.reload();
+    });
 
     async function init() {
       try {
         const res = await fetch('/api/auth/status');
         const st = await res.json();
-        if (st.authenticated || !st.auth_required) {
-          window.location.href = '/';
+
+        if (st.authenticated) {
+          formEl.classList.add('hidden');
+          alreadyBox.classList.remove('hidden');
+          badgeEl.textContent = 'Sesi Aktif';
+          titleEl.textContent = 'Sudah Masuk';
+          subEl.textContent = `Kamu sedang masuk sebagai "${st.user?.username || 'admin'}".`;
+          document.getElementById('already-text').textContent = 'Pilih untuk lanjut ke dashboard atau keluar dari sesi ini.';
           return;
         }
+
         if (!st.has_admin) {
           isSetupMode = true;
-          titleEl.textContent = 'Buat Akun Admin Pertama';
-          subEl.textContent = 'Daftarkan username & password untuk mengunci dashboard NgulikThreads.';
-          confirmWrap.classList.remove('hidden');
+          badgeEl.textContent = 'Setup Pertama';
+          badgeEl.classList.add('setup');
+          titleEl.textContent = 'Buat Akun Admin';
+          subEl.textContent = 'Daftarkan username & password untuk mengunci API key Gemini serta otomasi Threads-mu.';
+          passInput.placeholder = 'Minimal 8 karakter';
           passInput.setAttribute('autocomplete', 'new-password');
+          confirmWrap.classList.remove('hidden');
+          strengthWrap.classList.remove('hidden');
           submitBtn.textContent = 'Buat Akun & Masuk';
+          if (!st.auth_required) localSkip.classList.remove('hidden');
         }
+        userInput.focus();
       } catch {
-        showErr('Gagal memeriksa status server.');
+        showErr('Gagal menghubungi server. Coba muat ulang halaman.');
       }
     }
 
-    document.getElementById('auth-form').addEventListener('submit', async (e) => {
+    formEl.addEventListener('submit', async (e) => {
       e.preventDefault();
       errBox.classList.remove('show');
-      const username = document.getElementById('auth-user').value.trim();
+      okBox.classList.remove('show');
+
+      const username = userInput.value.trim().toLowerCase();
       const password = passInput.value;
 
+      if (!username || !/^[a-z0-9._-]{3,32}$/.test(username)) {
+        userInput.focus();
+        return showErr('Username 3–32 karakter (huruf kecil, angka, titik, underscore, atau strip).');
+      }
+      if (!password) {
+        passInput.focus();
+        return showErr('Password wajib diisi.');
+      }
       if (isSetupMode) {
-        const confirmPassword = document.getElementById('auth-pass2').value;
-        if (password !== confirmPassword) return showErr('Konfirmasi password tidak cocok.');
-        if (password.length < 8) return showErr('Password minimal 8 karakter.');
+        if (password.length < 8) {
+          passInput.focus();
+          return showErr('Password minimal 8 karakter.');
+        }
+        if (password !== pass2Input.value) {
+          pass2Input.focus();
+          return showErr('Konfirmasi password tidak cocok.');
+        }
       }
 
       submitBtn.disabled = true;
       const oldTxt = submitBtn.textContent;
-      submitBtn.textContent = 'Memproses...';
+      submitBtn.textContent = isSetupMode ? 'Membuat akun...' : 'Memeriksa...';
 
       try {
         const res = await fetch(isSetupMode ? '/api/auth/setup' : '/api/auth/login', {
@@ -148,14 +605,15 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          showErr(data.error || 'Gagal masuk.');
+          showErr(data.error || 'Username atau password salah.');
           submitBtn.disabled = false;
           submitBtn.textContent = oldTxt;
           return;
         }
-        window.location.href = '/';
+        showOk(isSetupMode ? 'Akun admin berhasil dibuat! Membuka dashboard...' : 'Berhasil masuk! Membuka dashboard...');
+        setTimeout(() => { window.location.href = '/'; }, 350);
       } catch {
-        showErr('Koneksi ke server terputus.');
+        showErr('Koneksi ke server terputus. Coba lagi.');
         submitBtn.disabled = false;
         submitBtn.textContent = oldTxt;
       }
