@@ -277,6 +277,38 @@ test('HTTP API end-to-end: bootstrap, secret masking, demo analytics, draft & dr
     assert.equal(published.is_dry_run, true);
     assert.equal(published.published_reply_ids.length, 1);
 
+    // Restore dry-run draft back to scheduled & reschedule custom WIB time
+    const restoreRes = await (await fetch(`${base}/api/drafts/restore-dry-run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reassign_slots: true }),
+    })).json();
+    assert.equal(restoreRes.restored, 1);
+    const afterRestore = (await (await fetch(`${base}/api/drafts`)).json()).items.find((x) => x.id === drf.id);
+    assert.equal(afterRestore.status, 'scheduled');
+    assert.equal(afterRestore.is_dry_run, false);
+    assert.ok(new Date(afterRestore.scheduled_at).getTime() > Date.now());
+
+    const customTime = '2027-02-10T07:15:00+07:00';
+    const rsRes = await fetch(`${base}/api/drafts/${drf.id}/reschedule`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scheduled_at: customTime }),
+    });
+    assert.equal(rsRes.status, 200);
+    assert.equal((await rsRes.json()).item.scheduled_at, customTime);
+
+    // Playbook custom slots & start date
+    const pbRes = await (await fetch(`${base}/api/playbook/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phase: 'follower_first', start_date: '2027-02-01', slots_wib: ['06:00', '18:30'] }),
+    })).json();
+    assert.equal(pbRes.plan.length, 14);
+    assert.equal(pbRes.plan[0].date_label, '2027-02-01');
+    assert.equal(pbRes.plan[0].time_wib, '06:00');
+    assert.equal(pbRes.plan[1].time_wib, '18:30');
+
     // Static frontend serves HTML
     const html = await (await fetch(`${base}/`)).text();
     assert.ok(html.includes('NgulikThreads'));

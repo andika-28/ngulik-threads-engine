@@ -404,6 +404,12 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
             error: 'Yang kamu tempel adalah URL, bukan Gemini API Key (biasanya dimulai dengan AIza...).',
           });
         }
+        if (patch.posting_slots_wib !== undefined && Array.isArray(patch.posting_slots_wib)) {
+          patch.posting_slots_wib = patch.posting_slots_wib
+            .map((x) => String(x || '').trim())
+            .filter((x) => /^\d{2}:\d{2}$/.test(x))
+            .slice(0, 4);
+        }
         const updated = saveSettings(patch, db);
         if (patch.automation_enabled !== undefined && patch.automation_enabled !== current.automation_enabled) {
           logEvent('automation_toggle', `Mesin otomasi ${updated.automation_enabled ? 'DIAKTIFKAN' : 'DIJEDA'} (${updated.automation_dry_run ? 'DRY-RUN' : 'LIVE'}).`, 'info', {}, db);
@@ -756,6 +762,75 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
         );
         return sendJson(res, 201, { item: serializeDraftRow(db.prepare('SELECT * FROM draft_posts WHERE id = ?').get(id)) });
       }
+      if (pathname.match(/^\/api\/drafts\/[^/]+\/reschedule$/) && method === 'POST') {
+        const id = pathname.split('/')[3];
+        const existing = db.prepare('SELECT * FROM draft_posts WHERE id = ?').get(id);
+        if (!existing) return sendJson(res, 404, { error: 'Draf tidak ditemukan.' });
+        const body = await readJsonBody(req);
+        const sched = String(body.scheduled_at || '').trim();
+        if (!sched || Number.isNaN(new Date(sched).getTime())) {
+          return sendJson(res, 400, { error: 'Format waktu jadwal tidak valid.' });
+        }
+        const nowIso = new Date().toISOString();
+        const resetDry = Boolean(existing.is_dry_run) || existing.status === 'failed' || Boolean(body.reset_status);
+        const nextStatus = resetDry ? 'scheduled' : (existing.status === 'published' && !existing.is_dry_run ? 'published' : 'scheduled');
+        if (nextStatus === 'published' && !existing.is_dry_run) {
+          return sendJson(res, 400, { error: 'Post yang sudah tayang LIVE di Threads tidak dapat dijadwal ulang.' });
+        }
+        db.prepare(`
+          UPDATE draft_posts
+          SET scheduled_at = ?, status = 'scheduled', published_at = '', published_threads_id = '',
+              published_permalink = '', published_reply_ids_json = '[]', publish_error = '', is_dry_run = 0, updated_at = ?
+          WHERE id = ?
+        `).run(sched, nowIso, id);
+        logEvent('draft_rescheduled', `Jadwal post ${id} diperbarui ke ${sched}.`, 'info', { draftId: id, scheduled_at: sched }, db);
+        return sendJson(res, 200, { item: serializeDraftRow(db.prepare('SELECT * FROM draft_posts WHERE id = ?').get(id)) });
+      }
+      if (pathname === '/api/drafts/restore-dry-run' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const settings = getSettings(db);
+        const slots = (Array.isArray(body.slots_wib) && body.slots_wib.length ? body.slots_wib : settings.posting_slots_wib)
+          .filter((x) => /^\d{2}:\d{2}$/.test(String(x || '').trim()));
+        const safeSlots = slots.length ? slots : ['05:45', '12:30', '20:15'];
+        const dryRows = db.prepare(`
+          SELECT id, scheduled_at FROM draft_posts
+          WHERE status = 'published' AND is_dry_run = 1
+          ORDER BY COALESCE(NULLIF(scheduled_at, ''), created_at) ASC
+        `).all();
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        let restored = 0;
+
+        // Build future slot timestamps starting from today in WIB
+        const baseWib = new Date(nowMs + 7 * 3600_000);
+        const startDay = new Date(Date.UTC(baseWib.getUTCFullYear(), baseWib.getUTCMonth(), baseWib.getUTCDate()));
+        const slotQueue = [];
+        for (let d = 0; d < 30 && slotQueue.length < dryRows.length + 5; d++) {
+          const dt = new Date(startDay.getTime() + d * 86400_000);
+          const dateStr = dt.toISOString().slice(0, 10);
+          for (const hm of safeSlots) {
+            const iso = `${dateStr}T${hm}:00+07:00`;
+            if (new Date(iso).getTime() > nowMs + 60_000) slotQueue.push(iso);
+          }
+        }
+
+        const updateStmt = db.prepare(`
+          UPDATE draft_posts
+          SET status = 'scheduled', scheduled_at = ?, published_at = '', published_threads_id = '',
+              published_permalink = '', published_reply_ids_json = '[]', publish_error = '', is_dry_run = 0, updated_at = ?
+          WHERE id = ?
+        `);
+        let qIdx = 0;
+        for (const r of dryRows) {
+          const origMs = r.scheduled_at ? new Date(r.scheduled_at).getTime() : NaN;
+          const forceReassign = Boolean(body.reassign_slots) || Number.isNaN(origMs) || origMs <= nowMs + 60_000;
+          const nextSched = forceReassign ? (slotQueue[qIdx++] || r.scheduled_at) : r.scheduled_at;
+          updateStmt.run(nextSched, nowIso, r.id);
+          restored++;
+        }
+        logEvent('restore_dry_run', `${restored} post simulasi (dry-run) dikembalikan ke antrean TERJADWAL.`, 'success', { restored, reassign: Boolean(body.reassign_slots) }, db);
+        return sendJson(res, 200, { restored });
+      }
       if (pathname.match(/^\/api\/drafts\/[^/]+\/publish$/) && method === 'POST') {
         const id = pathname.split('/')[3];
         const body = await readJsonBody(req);
@@ -922,7 +997,20 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
         const swipes = listSwipePosts({ limit: 200 }, db);
         const gear = listGearItems(db);
         const analytics = computeAnalyticsSummary(listMyPosts({ limit: 200 }, db), listSnapshots(db), swipes);
-        const plan = generateWeeklyPlan({ swipePosts: swipes, gearItems: gear, settings, analyticsSummary: analytics, phase });
+        const customSlots = Array.isArray(body.slots_wib) ? body.slots_wib : null;
+        if (customSlots && customSlots.length) {
+          const cleanSlots = customSlots.map((x) => String(x || '').trim()).filter((x) => /^\d{2}:\d{2}$/.test(x)).slice(0, 4);
+          if (cleanSlots.length) saveSettings({ posting_slots_wib: cleanSlots }, db);
+        }
+        const plan = generateWeeklyPlan({
+          swipePosts: swipes,
+          gearItems: gear,
+          settings: getSettings(db),
+          analyticsSummary: analytics,
+          phase,
+          startDateStr: String(body.start_date || '').trim(),
+          customSlots,
+        });
         return sendJson(res, 200, { plan, phase });
       }
       if (pathname === '/api/playbook/queue' && method === 'POST') {

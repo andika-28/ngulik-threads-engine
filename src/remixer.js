@@ -539,11 +539,18 @@ export function quickRewrite({ mainText, replies = [], action = 'lebih_santai', 
  * - 'hybrid': ~80% Organic / ~20% Affiliate
  * - 'affiliate_push': ~50% Organic / ~50% Affiliate
  */
-export function generateWeeklyPlan({ swipePosts = [], gearItems = [], settings = {}, analyticsSummary = null, phase = null }) {
+export function generateWeeklyPlan({ swipePosts = [], gearItems = [], settings = {}, analyticsSummary = null, phase = null, startDateStr = '', customSlots = null }) {
   const activePhase = phase || settings.account_phase || 'follower_first';
-  const slots = Array.isArray(settings.posting_slots_wib) && settings.posting_slots_wib.length
-    ? settings.posting_slots_wib.slice(0, 3)
-    : ['05:45', '12:30', '20:15'];
+  const rawSlots = Array.isArray(customSlots) && customSlots.length
+    ? customSlots
+    : (Array.isArray(settings.posting_slots_wib) && settings.posting_slots_wib.length
+      ? settings.posting_slots_wib
+      : ['05:45', '12:30', '20:15']);
+  const slots = rawSlots
+    .map((x) => String(x || '').trim())
+    .filter((x) => /^\d{2}:\d{2}$/.test(x))
+    .slice(0, 4);
+  if (!slots.length) slots.push('05:45', '12:30', '20:15');
 
   const patterns = {
     follower_first: [
@@ -619,15 +626,31 @@ export function generateWeeklyPlan({ swipePosts = [], gearItems = [], settings =
 
   const planPattern = patterns[activePhase] || patterns.follower_first;
 
-  // Start tomorrow in WIB
-  const now = new Date();
-  const baseWib = new Date(now.getTime() + 7 * 3600_000);
-  const startDate = new Date(Date.UTC(baseWib.getUTCFullYear(), baseWib.getUTCMonth(), baseWib.getUTCDate() + 1));
+  // Start date in WIB (custom YYYY-MM-DD or tomorrow)
+  let startDate;
+  if (startDateStr && /^\d{4}-\d{2}-\d{2}$/.test(startDateStr)) {
+    const [sy, sm, sd] = startDateStr.split('-').map(Number);
+    startDate = new Date(Date.UTC(sy, sm - 1, sd));
+  } else {
+    const now = new Date();
+    const baseWib = new Date(now.getTime() + 7 * 3600_000);
+    startDate = new Date(Date.UTC(baseWib.getUTCFullYear(), baseWib.getUTCMonth(), baseWib.getUTCDate() + 1));
+  }
+
+  // Expand/map daily pattern cleanly to match 1..4 user-selected slots per day
+  const dayGroups = [];
+  for (let d = 0; d < 7; d++) {
+    const dayItems = planPattern.filter((p) => p.dayOffset === d);
+    for (let sIdx = 0; sIdx < slots.length; sIdx++) {
+      const tpl = dayItems[sIdx % dayItems.length];
+      dayGroups.push({ ...tpl, dayOffset: d, slotIdx: sIdx });
+    }
+  }
 
   const usedSwipes = new Set();
   let gearCursor = 0;
 
-  return planPattern.filter((p) => p.slotIdx < slots.length).map((entry) => {
+  return dayGroups.map((entry) => {
     const dt = new Date(startDate.getTime() + entry.dayOffset * 86400_000);
     const yyyy = dt.getUTCFullYear();
     const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');

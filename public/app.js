@@ -14,6 +14,8 @@ const state = {
   logs: [],
   playbook: [],
   playbookPhase: 'follower_first',
+  playbookStartDate: '',
+  playbookSlots: null,
   selfTestResult: null,
   editingSecret: { gemini: false, openai: false, threads_secret: false, threads_token: false },
   swipeFilters: { pillar: 'all', hook_type: 'all', q: '', starred: false },
@@ -145,7 +147,25 @@ function defaultScheduleInput() {
 function localWibToIso(localStr) {
   if (!localStr) return '';
   if (localStr.includes('+') || localStr.endsWith('Z')) return localStr;
-  return `${localStr}:00+07:00`;
+  return `${localStr.slice(0, 16)}:00+07:00`;
+}
+
+function isoToLocalWibInput(iso) {
+  if (!iso) return defaultScheduleInput();
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return defaultScheduleInput();
+  const wib = new Date(d.getTime() + 7 * 3600_000);
+  return wib.toISOString().slice(0, 16);
+}
+
+function wibTodayDateStr(offsetDays = 0) {
+  const wib = new Date(Date.now() + 7 * 3600_000 + offsetDays * 86400_000);
+  return wib.toISOString().slice(0, 10);
+}
+
+function futureWibPreset(minutesFromNow) {
+  const wib = new Date(Date.now() + 7 * 3600_000 + minutesFromNow * 60_000);
+  return wib.toISOString().slice(0, 16);
 }
 
 // --- SVG Charts ---
@@ -249,6 +269,13 @@ async function loadAllData() {
   state.logs = logs.items || [];
   if (!state.playbook.length) {
     state.playbookPhase = boot.settings?.account_phase || 'follower_first';
+  }
+  if (!state.playbookSlots) {
+    const savedSlots = boot.settings?.posting_slots_wib;
+    state.playbookSlots = Array.isArray(savedSlots) && savedSlots.length ? [...savedSlots] : ['05:45', '12:30', '20:15'];
+  }
+  if (!state.playbookStartDate) {
+    state.playbookStartDate = wibTodayDateStr(0);
   }
   updateChrome();
   renderCurrentTab();
@@ -1105,10 +1132,21 @@ function renderSchedule() {
 }
 
 function renderQueueBody(container, dry) {
+  const dryRunCount = state.drafts.filter((d) => d.status === 'published' && d.is_dry_run).length;
   const trackPool = state.drafts.filter((d) => state.queueTrack === 'all' || (d.content_track || 'organic') === state.queueTrack);
   const filtered = trackPool.filter((d) => state.queueStatus === 'all' || d.status === state.queueStatus);
 
   container.innerHTML = `
+    ${dryRunCount > 0 ? `
+      <div class="banner banner-amber">
+        <div>
+          <strong>${dryRunCount} post masih berstatus SIMULASI (Dry-Run)</strong> — post ini <strong>belum tayang ke akun Threads asli</strong>.
+          ${dry ? 'Matikan Mode Dry-Run dulu di API &amp; Panduan Setup bila siap tayang asli.' : 'Klik tombol di kanan untuk mengembalikan semua ke antrean <strong>TERJADWAL LIVE</strong> (waktu lewat otomatis digeser ke slot jam berikutnya).'}
+        </div>
+        <button class="btn btn-sm btn-amber" id="q-restore-all" type="button">↺ Pulihkan Semua (${dryRunCount}) ke Jadwal</button>
+      </div>
+    ` : ''}
+
     <div class="row" style="margin-bottom:12px;">
       <button class="btn btn-sm ${state.queueTrack === 'all' ? 'btn-primary' : 'btn-secondary'}" data-qt="all" type="button">Semua (${state.drafts.length})</button>
       <button class="btn btn-sm ${state.queueTrack === 'organic' ? 'btn-primary' : 'btn-secondary'}" data-qt="organic" type="button">Organik (${state.drafts.filter((d) => (d.content_track || 'organic') === 'organic').length})</button>
@@ -1117,40 +1155,60 @@ function renderQueueBody(container, dry) {
         <option value="all" ${state.queueStatus === 'all' ? 'selected' : ''}>Semua Status</option>
         <option value="scheduled" ${state.queueStatus === 'scheduled' ? 'selected' : ''}>Terjadwal</option>
         <option value="draft" ${state.queueStatus === 'draft' ? 'selected' : ''}>Draf</option>
-        <option value="published" ${state.queueStatus === 'published' ? 'selected' : ''}>Terbit</option>
+        <option value="published" ${state.queueStatus === 'published' ? 'selected' : ''}>Terbit / Simulasi</option>
         <option value="failed" ${state.queueStatus === 'failed' ? 'selected' : ''}>Gagal</option>
       </select>
     </div>
     ${filtered.length ? `
       <div class="stack">
-        ${filtered.map((d) => `
+        ${filtered.map((d) => {
+          const isRealLive = d.status === 'published' && !d.is_dry_run;
+          return `
           <article class="card">
             <div class="space-between" style="margin-bottom:8px;">
               <div class="row" style="gap:6px;">
                 ${trackBadge(d.content_track || 'organic')}
-                <span class="badge ${d.status === 'published' ? 'badge-emerald' : (d.status === 'failed' ? 'badge-rose' : 'badge-cyan')}">${esc(d.status.toUpperCase())}${d.is_dry_run ? ' · SIMULASI' : ''}</span>
-                ${d.scheduled_at ? `<span class="mono small-muted">◷ ${esc(fmtDateTimeWib(d.scheduled_at))}</span>` : ''}
+                <span class="badge ${isRealLive ? 'badge-emerald' : (d.is_dry_run ? 'badge-amber' : (d.status === 'failed' ? 'badge-rose' : 'badge-cyan'))}">${esc(d.status.toUpperCase())}${d.is_dry_run ? ' · SIMULASI' : ''}</span>
+                ${d.scheduled_at ? `<span class="mono small-muted">◷ ${esc(fmtDateTimeWib(d.scheduled_at))}</span>` : '<span class="small-muted">Belum dijadwalkan</span>'}
               </div>
               <div class="row" style="gap:6px;">
-                ${d.status !== 'published' ? `<button class="btn btn-sm btn-primary" data-pub-id="${esc(d.id)}" type="button">${dry ? 'Uji Terbit (Dry-Run)' : 'Terbitkan LIVE'}</button>` : ''}
+                ${!isRealLive ? `<button class="btn btn-sm btn-secondary" data-resched-id="${esc(d.id)}" type="button">◷ Atur Waktu</button>` : ''}
+                ${!isRealLive ? `<button class="btn btn-sm ${dry ? 'btn-amber' : 'btn-primary'}" data-pub-id="${esc(d.id)}" type="button">${dry ? 'Uji Dry-Run' : (d.is_dry_run ? 'Tayangkan LIVE' : 'Terbitkan LIVE')}</button>` : ''}
+                ${d.published_permalink ? `<a class="btn btn-sm btn-secondary" href="${esc(d.published_permalink)}" target="_blank" rel="noreferrer">Buka Post ↗</a>` : ''}
                 <button class="btn-ghost-sm" data-del-drf="${esc(d.id)}" type="button">🗑</button>
               </div>
             </div>
             <p class="swipe-text">${esc(d.main_text)}</p>
             ${d.thread_replies?.length ? `<div class="small-muted" style="margin-top:8px;border-left:2px solid var(--emerald);padding-left:10px;"><strong>Balasan #1:</strong> ${esc(d.thread_replies[0])}</div>` : ''}
+            ${d.publish_error ? `<div class="small-muted" style="color:var(--rose);margin-top:6px;">Error: ${esc(d.publish_error)}</div>` : ''}
           </article>
-        `).join('')}
+        `;
+        }).join('')}
       </div>
     ` : '<div class="empty-state">Belum ada post di filter ini. Buat di menu <strong>2. Tulis Postingan</strong> atau tab <strong>Rencana 7 Hari</strong>.</div>'}
   `;
 
+  container.querySelector('#q-restore-all')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/drafts/restore-dry-run', { method: 'POST', body: JSON.stringify({ reassign_slots: false }) });
+      toast(`${r.restored} post dikembalikan ke antrean TERJADWAL!`);
+      await loadAllData();
+    } catch (err) { toast(err.message, 'error'); }
+  });
   container.querySelectorAll('[data-qt]').forEach((b) => b.addEventListener('click', () => { state.queueTrack = b.dataset.qt; renderSchedule(); }));
   container.querySelector('#q-status').addEventListener('change', (e) => { state.queueStatus = e.target.value; renderSchedule(); });
+  container.querySelectorAll('[data-resched-id]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const d = state.drafts.find((x) => x.id === b.dataset.reschedId);
+      if (!d) return;
+      openRescheduleModal(d);
+    });
+  });
   container.querySelectorAll('[data-pub-id]').forEach((b) => {
     b.addEventListener('click', async () => {
       try {
         const res = await api(`/api/drafts/${b.dataset.pubId}/publish`, { method: 'POST', body: JSON.stringify({}) });
-        toast(res.result.dryRun ? 'Uji terbit (Dry-Run) sukses!' : 'Berhasil tayang LIVE di Threads!');
+        toast(res.result.dryRun ? 'Uji Dry-Run selesai (belum tayang ke akun asli).' : 'Berhasil tayang LIVE di Threads!');
         await loadAllData();
       } catch (err) { toast(err.message, 'error'); }
     });
@@ -1164,20 +1222,84 @@ function renderQueueBody(container, dry) {
   });
 }
 
+function openRescheduleModal(draft) {
+  const initLocal = isoToLocalWibInput(draft.scheduled_at);
+  const today = wibTodayDateStr(0);
+  const tomorrow = wibTodayDateStr(1);
+  openModal('Atur Waktu Tayang Post (WIB)', `
+    <p class="small-muted" style="margin-top:0;">${esc((draft.main_text || '').slice(0, 110))}…</p>
+    <div class="field">
+      <label>Tanggal &amp; Jam Tayang (WIB)</label>
+      <input type="datetime-local" id="mr-dt" value="${esc(initLocal)}" />
+    </div>
+    <div class="row" style="margin-bottom:14px;">
+      <span class="small-muted">Preset cepat:</span>
+      <button class="btn-ghost-sm" data-preset="${futureWibPreset(2)}" type="button">+2 menit</button>
+      <button class="btn-ghost-sm" data-preset="${futureWibPreset(60)}" type="button">+1 jam</button>
+      <button class="btn-ghost-sm" data-preset="${today}T12:30" type="button">Hari ini 12:30</button>
+      <button class="btn-ghost-sm" data-preset="${today}T20:15" type="button">Hari ini 20:15</button>
+      <button class="btn-ghost-sm" data-preset="${tomorrow}T05:45" type="button">Besok 05:45</button>
+    </div>
+    <div class="row" style="justify-content:flex-end;">
+      <button class="btn btn-primary" id="mr-save" type="button">Simpan &amp; Jadwalkan</button>
+    </div>
+  `, (box) => {
+    box.querySelectorAll('[data-preset]').forEach((p) => {
+      p.addEventListener('click', () => { box.querySelector('#mr-dt').value = p.dataset.preset; });
+    });
+    box.querySelector('#mr-save').addEventListener('click', async () => {
+      const val = box.querySelector('#mr-dt').value;
+      if (!val) return toast('Pilih tanggal & jam terlebih dahulu.', 'warn');
+      try {
+        await api(`/api/drafts/${draft.id}/reschedule`, {
+          method: 'POST',
+          body: JSON.stringify({ scheduled_at: localWibToIso(val), reset_status: true }),
+        });
+        closeModal();
+        toast(`Dijadwalkan ke ${fmtDateTimeWib(localWibToIso(val))}!`);
+        await loadAllData();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  });
+}
+
 function renderPlaybookBody(container) {
   const orgCount = state.playbook.filter((s) => (s.content_track || 'organic') === 'organic').length;
   const affCount = state.playbook.filter((s) => s.content_track === 'affiliate').length;
+  const slots = state.playbookSlots || ['05:45', '12:30', '20:15'];
 
   container.innerHTML = `
     <div class="card" style="margin-bottom:14px;">
-      <div class="space-between">
-        <div class="row">
-          <select id="pb-phase" style="width:auto;">
+      <div class="form-grid-3" style="margin-bottom:12px;">
+        <div class="field" style="margin:0;">
+          <label>Mode Rencana</label>
+          <select id="pb-phase">
             <option value="follower_first" ${state.playbookPhase === 'follower_first' ? 'selected' : ''}>Fase 1: Cari Follower (100% Organik)</option>
             <option value="hybrid" ${state.playbookPhase === 'hybrid' ? 'selected' : ''}>Fase 2: Hibrida (80% Organik / 20% Affiliate)</option>
             <option value="affiliate_push" ${state.playbookPhase === 'affiliate_push' ? 'selected' : ''}>Fase 3: Kampanye Affiliate (50/50)</option>
           </select>
-          <button class="btn btn-primary" id="pb-gen" type="button">Susun Rencana 7 Hari</button>
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Tanggal Mulai (WIB)</label>
+          <input type="date" id="pb-start" value="${esc(state.playbookStartDate || wibTodayDateStr(0))}" />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Jam Post Harian (WIB · 1–4 slot)</label>
+          <div class="row" style="gap:6px;">
+            ${slots.map((t, i) => `
+              <div class="row" style="gap:2px;flex-wrap:nowrap;">
+                <input type="time" data-slot-i="${i}" value="${esc(t)}" style="width:98px;padding:7px 8px;" />
+                ${slots.length > 1 ? `<button class="btn-ghost-sm" data-del-slot="${i}" type="button" title="Hapus jam" style="padding:4px 6px;">×</button>` : ''}
+              </div>
+            `).join('')}
+            ${slots.length < 4 ? '<button class="btn-ghost-sm" id="pb-add-slot" type="button">+ Jam</button>' : ''}
+          </div>
+        </div>
+      </div>
+
+      <div class="space-between">
+        <div class="row">
+          <button class="btn btn-primary" id="pb-gen" type="button">Susun Rencana 7 Hari (${slots.length * 7} post)</button>
           ${state.playbook.length ? '<button class="btn btn-amber" id="pb-queue-all" type="button">Masukkan Semua ke Antrean</button>' : ''}
         </div>
         ${state.playbook.length ? `<span class="small-muted"><strong style="color:var(--emerald);">${orgCount} Organik</strong> · <strong style="color:var(--amber);">${affCount} Affiliate</strong></span>` : ''}
@@ -1188,42 +1310,100 @@ function renderPlaybookBody(container) {
         ${state.playbook.map((slot, idx) => `
           <div class="plan-card">
             <div class="space-between">
-              <span class="mono" style="font-size:12px;color:var(--cyan);font-weight:700;">${esc(slot.date_label)} · ${esc(slot.time_wib)} WIB</span>
               <span class="badge ${slot.content_track === 'affiliate' ? 'badge-amber' : 'badge-emerald'}">${esc(slot.goal)}</span>
+              ${trackBadge(slot.content_track || 'organic')}
             </div>
-            <div class="row" style="gap:6px;">${trackBadge(slot.content_track || 'organic')}<span class="badge badge-muted">${esc(slot.pillar_label)}</span></div>
-            <div class="small-muted">${esc(slot.swipe_preview || 'Post orisinal baru')}…</div>
+            <div class="field" style="margin:2px 0;">
+              <label style="font-size:11px;">Waktu Tayang (WIB)</label>
+              <input type="datetime-local" data-pb-dt="${idx}" value="${esc(isoToLocalWibInput(slot.scheduled_at))}" style="padding:6px 8px;font-size:12px;" />
+            </div>
+            <div class="small-muted">${esc(slot.pillar_label)} — ${esc(slot.swipe_preview || 'Post orisinal baru')}…</div>
             <button class="btn btn-sm btn-secondary" data-pb-idx="${idx}" type="button" style="margin-top:auto;">Generate &amp; Jadwalkan</button>
           </div>
         `).join('')}
       </div>
-    ` : '<div class="empty-state">Klik <strong>Susun Rencana 7 Hari</strong> untuk membuat jadwal otomatis Pagi / Siang / Malam WIB.</div>'}
+    ` : '<div class="empty-state">Atur jam tayang &amp; tanggal mulai di atas, lalu klik <strong>Susun Rencana 7 Hari</strong>.</div>'}
   `;
 
+  const syncSlotInputs = () => {
+    container.querySelectorAll('[data-slot-i]').forEach((inp) => {
+      const i = Number(inp.dataset.slotI);
+      if (inp.value) state.playbookSlots[i] = inp.value;
+    });
+    state.playbookStartDate = container.querySelector('#pb-start').value;
+    state.playbookPhase = container.querySelector('#pb-phase').value;
+  };
+
   container.querySelector('#pb-phase').addEventListener('change', (e) => { state.playbookPhase = e.target.value; });
-  container.querySelector('#pb-gen').addEventListener('click', async () => {
-    const r = await api('/api/playbook/generate', { method: 'POST', body: JSON.stringify({ phase: state.playbookPhase }) });
-    state.playbook = r.plan || [];
-    toast(`Rencana ${state.playbook.length} slot siap!`);
+  container.querySelector('#pb-start').addEventListener('change', (e) => { state.playbookStartDate = e.target.value; });
+  container.querySelectorAll('[data-slot-i]').forEach((inp) => inp.addEventListener('change', syncSlotInputs));
+  container.querySelector('#pb-add-slot')?.addEventListener('click', () => {
+    syncSlotInputs();
+    if (state.playbookSlots.length < 4) state.playbookSlots.push('16:00');
     renderSchedule();
   });
+  container.querySelectorAll('[data-del-slot]').forEach((b) => {
+    b.addEventListener('click', () => {
+      syncSlotInputs();
+      state.playbookSlots.splice(Number(b.dataset.delSlot), 1);
+      renderSchedule();
+    });
+  });
+
+  container.querySelectorAll('[data-pb-dt]').forEach((inp) => {
+    inp.addEventListener('change', () => {
+      const i = Number(inp.dataset.pbDt);
+      if (state.playbook[i] && inp.value) {
+        state.playbook[i].scheduled_at = localWibToIso(inp.value);
+      }
+    });
+  });
+
+  container.querySelector('#pb-gen').addEventListener('click', async () => {
+    syncSlotInputs();
+    const r = await api('/api/playbook/generate', {
+      method: 'POST',
+      body: JSON.stringify({
+        phase: state.playbookPhase,
+        start_date: state.playbookStartDate,
+        slots_wib: state.playbookSlots,
+      }),
+    });
+    state.playbook = r.plan || [];
+    if (state.bootstrap?.settings) state.bootstrap.settings.posting_slots_wib = [...state.playbookSlots];
+    toast(`Rencana ${state.playbook.length} slot tersusun (${state.playbookSlots.join(', ')} WIB)!`);
+    renderSchedule();
+  });
+
   container.querySelectorAll('[data-pb-idx]').forEach((b) => {
     b.addEventListener('click', async () => {
-      const slot = state.playbook[Number(b.dataset.pbIdx)];
+      const idx = Number(b.dataset.pbIdx);
+      const slot = state.playbook[idx];
+      const dtVal = container.querySelector(`[data-pb-dt="${idx}"]`)?.value;
+      if (dtVal) slot.scheduled_at = localWibToIso(dtVal);
       b.disabled = true; b.textContent = 'Memproses...';
       try {
         await api('/api/playbook/queue', { method: 'POST', body: JSON.stringify(slot) });
-        toast(`Masuk antrean: ${slot.date_label} ${slot.time_wib} WIB`);
+        toast(`Masuk antrean: ${fmtDateTimeWib(slot.scheduled_at)}`);
         await loadAllData();
       } catch (err) { toast(err.message, 'error'); b.disabled = false; b.textContent = 'Generate & Jadwalkan'; }
     });
   });
+
   container.querySelector('#pb-queue-all')?.addEventListener('click', async () => {
     const btn = container.querySelector('#pb-queue-all');
-    btn.disabled = true; btn.textContent = 'Menjadwalkan...';
+    btn.disabled = true; btn.textContent = 'Menjadwalkan (sabar ya)...';
     let ok = 0;
-    for (const slot of state.playbook) {
-      try { await api('/api/playbook/queue', { method: 'POST', body: JSON.stringify(slot) }); ok++; } catch { /* skip */ }
+    for (let i = 0; i < state.playbook.length; i++) {
+      const slot = state.playbook[i];
+      const dtVal = container.querySelector(`[data-pb-dt="${i}"]`)?.value;
+      if (dtVal) slot.scheduled_at = localWibToIso(dtVal);
+      try {
+        await api('/api/playbook/queue', { method: 'POST', body: JSON.stringify(slot) });
+        ok++;
+        // Gentle spacing so Gemini API doesn't hit burst rate limits
+        if (i < state.playbook.length - 1) await new Promise((r) => setTimeout(r, 700));
+      } catch { /* skip */ }
     }
     toast(`${ok} slot masuk ke Antrean Tayang!`);
     state.scheduleSubtab = 'queue';
