@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_SETTINGS, SERVER_CONFIG } from './config.js';
+import { ensureAuthSchema } from './auth.js';
 
 let dbInstance = null;
 
@@ -206,6 +207,8 @@ function migrate(db) {
     UPDATE my_threads_posts SET content_track = 'affiliate'
     WHERE content_track = 'organic' AND (has_link_in_body = 1 OR (pillar = 'alat_tempur' AND (LOWER(text) LIKE '%link%' OR LOWER(text) LIKE '%cek %')));
   `);
+
+  ensureAuthSchema(db);
 }
 
 function ensureColumn(db, table, column, definition) {

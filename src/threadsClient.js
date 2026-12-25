@@ -414,7 +414,7 @@ export class ThreadsApiClient {
   }
 }
 
-export function buildOAuthAuthorizeUrl(settings = {}) {
+export function buildOAuthAuthorizeUrl(settings = {}, state = '') {
   const clientId = settings.threads_app_id || '';
   const redirectUri = settings.threads_redirect_uri || '';
   if (!clientId || !redirectUri) {
@@ -425,6 +425,7 @@ export function buildOAuthAuthorizeUrl(settings = {}) {
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('scope', SERVER_CONFIG.threadsScopes.join(','));
   url.searchParams.set('response_type', 'code');
+  if (state) url.searchParams.set('state', state);
   return url.toString();
 }
 

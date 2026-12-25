@@ -103,6 +103,10 @@ async function api(path, options = {}) {
     ...options,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data.auth_required) {
+    window.location.href = '/login';
+    throw new Error('Sesi berakhir, mengalihkan ke halaman login...');
+  }
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
 }
@@ -281,6 +285,16 @@ function updateChrome() {
     pillTxt.textContent = 'Otomasi: DRY-RUN Aktif';
   } else {
     pillTxt.textContent = b.settings.has_threads_token ? 'Otomasi: Siap · Jeda' : 'Otomasi: Simulasi';
+  }
+
+  const logoutBtn = document.getElementById('btn-logout');
+  if (logoutBtn) {
+    if (b.auth?.authenticated) {
+      logoutBtn.classList.remove('hidden');
+      logoutBtn.textContent = `Keluar (${b.auth.user?.username || 'admin'})`;
+    } else {
+      logoutBtn.classList.add('hidden');
+    }
   }
 }
 
@@ -1692,9 +1706,37 @@ function renderGuideBody(body, s) {
 }
 
 function renderPersonaBody(body, s) {
+  const auth = state.bootstrap?.auth || {};
   body.innerHTML = `
-    <div class="card">
-      <div class="card-head"><h2>Persona, Gaya Bahasa &amp; Jam Tayang</h2></div>
+    <div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <h2>Akun Login &amp; Keamanan Dashboard</h2>
+          <span class="badge ${auth.has_admin ? 'badge-emerald' : 'badge-amber'}">${auth.has_admin ? `Login Aktif (${esc(auth.user?.username || 'admin')})` : 'Belum Dikunci'}</span>
+        </div>
+        ${auth.has_admin ? `
+          <div class="form-grid-3">
+            <div class="field"><label>Password Saat Ini</label><input type="password" id="sec-old-pw" placeholder="••••••••" autocomplete="current-password" /></div>
+            <div class="field"><label>Password Baru (min 8 karakter)</label><input type="password" id="sec-new-pw" placeholder="Minimal 8 karakter" autocomplete="new-password" /></div>
+            <div class="field" style="justify-content:flex-end;">
+              <button class="btn btn-primary" id="sec-change-pw" type="button">Ganti Password</button>
+            </div>
+          </div>
+          <div class="small-muted">Mengganti password akan otomatis keluar dari perangkat lain.</div>
+        ` : `
+          <div class="form-grid-3">
+            <div class="field"><label>Username Admin</label><input type="text" id="sec-setup-user" placeholder="admin" /></div>
+            <div class="field"><label>Password (min 8 karakter)</label><input type="password" id="sec-setup-pw" placeholder="Minimal 8 karakter" autocomplete="new-password" /></div>
+            <div class="field" style="justify-content:flex-end;">
+              <button class="btn btn-primary" id="sec-setup-btn" type="button">Aktifkan Login</button>
+            </div>
+          </div>
+          <div class="small-muted">Setelah diaktifkan, membuka dashboard akan meminta username &amp; password (disimpan dengan hash <code>scrypt</code> + cookie <code>HttpOnly</code>).</div>
+        `}
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Persona, Gaya Bahasa &amp; Jam Tayang</h2></div>
       <div class="form-grid-2">
         <div class="field"><label>Nama Persona</label><input type="text" id="set-pname" value="${esc(s.persona_name || '')}" /></div>
         <div class="field"><label>Handle Akun</label><input type="text" id="set-phandle" value="${esc(s.persona_handle || '')}" /></div>
@@ -1713,8 +1755,28 @@ function renderPersonaBody(body, s) {
       <div class="row" style="justify-content:flex-end;">
         <button class="btn btn-primary" id="set-save-persona" type="button">Simpan Persona</button>
       </div>
+      </div>
     </div>
   `;
+  body.querySelector('#sec-setup-btn')?.addEventListener('click', async () => {
+    try {
+      const username = body.querySelector('#sec-setup-user').value.trim();
+      const password = body.querySelector('#sec-setup-pw').value;
+      await api('/api/auth/setup', { method: 'POST', body: JSON.stringify({ username, password }) });
+      toast('Login admin berhasil diaktifkan!');
+      await loadAllData();
+    } catch (err) { toast(err.message, 'error'); }
+  });
+  body.querySelector('#sec-change-pw')?.addEventListener('click', async () => {
+    try {
+      const current_password = body.querySelector('#sec-old-pw').value;
+      const new_password = body.querySelector('#sec-new-pw').value;
+      await api('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ current_password, new_password }) });
+      toast('Password berhasil diganti!');
+      body.querySelector('#sec-old-pw').value = '';
+      body.querySelector('#sec-new-pw').value = '';
+    } catch (err) { toast(err.message, 'error'); }
+  });
   body.querySelector('#set-save-persona').addEventListener('click', async () => {
     try {
       await api('/api/settings', {
@@ -1753,6 +1815,10 @@ document.getElementById('btn-theme-toggle').addEventListener('click', () => {
   const next = root.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
   root.setAttribute('data-theme', next);
   localStorage.setItem('ngulik_theme', next);
+});
+document.getElementById('btn-logout')?.addEventListener('click', async () => {
+  await api('/api/auth/logout', { method: 'POST' });
+  window.location.href = '/login';
 });
 document.getElementById('modal-close').addEventListener('click', closeModal);
 document.getElementById('modal-backdrop').addEventListener('click', (e) => { if (e.target.id === 'modal-backdrop') closeModal(); });

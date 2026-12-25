@@ -17,6 +17,7 @@ import { generateAtmVariations, generateWeeklyPlan } from '../src/remixer.js';
 import { assertSafeExternalUrl } from '../src/threadsClient.js';
 import { createAppServer } from '../src/server.js';
 import { seedInitialData, loadDemoAnalytics, clearDemoAnalytics } from '../src/seed.js';
+import { resetRateLimitsForTest } from '../src/auth.js';
 
 function makeTempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ngulik-test-'));
@@ -292,6 +293,99 @@ test('HTTP API end-to-end: bootstrap, secret masking, demo analytics, draft & dr
     assert.ok(Array.isArray(selfTest.checks));
     assert.equal(selfTest.checks.find((c) => c.id === 'pipeline')?.ok, true);
     assert.equal(selfTest.checks.find((c) => c.id === 'db')?.ok, true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanup();
+  }
+});
+
+test('security & auth: setup, login gate, cookie, logout, setup lockout, rate limit, and password change', async () => {
+  resetRateLimitsForTest();
+  const { db, cleanup } = makeTempDb();
+  const { server } = createAppServer({ db, startWorker: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    // Public health check always works
+    assert.equal((await fetch(`${base}/api/health`)).status, 200);
+
+    // First-time setup creates admin & returns HttpOnly cookie
+    const setupRes = await fetch(`${base}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'guruadmin', password: 'PasswordKuat123' }),
+    });
+    assert.equal(setupRes.status, 201);
+    const cookieHeader = setupRes.headers.get('set-cookie') || '';
+    assert.ok(cookieHeader.includes('HttpOnly'));
+    assert.ok(cookieHeader.includes('SameSite=Lax'));
+    const cookiePair = cookieHeader.split(';')[0];
+
+    // Second setup attempt is strictly blocked
+    const setup2 = await fetch(`${base}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'hacker', password: 'Password1234' }),
+    });
+    assert.equal(setup2.status, 403);
+
+    // Unauthenticated API access returns 401; root redirects to /login
+    assert.equal((await fetch(`${base}/api/bootstrap`)).status, 401);
+    assert.equal((await fetch(`${base}/api/settings`)).status, 401);
+    const rootRes = await fetch(`${base}/`, { redirect: 'manual' });
+    assert.equal(rootRes.status, 302);
+    assert.equal(rootRes.headers.get('location'), '/login');
+    assert.equal((await fetch(`${base}/login`)).status, 200);
+
+    // Authenticated request succeeds
+    const bootRes = await fetch(`${base}/api/bootstrap`, { headers: { Cookie: cookiePair } });
+    assert.equal(bootRes.status, 200);
+    const bootJson = await bootRes.json();
+    assert.equal(bootJson.auth.authenticated, true);
+    assert.equal(bootJson.auth.user.username, 'guruadmin');
+
+    // URL accidentally pasted into token field is rejected with 400
+    const badTok = await fetch(`${base}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+      body: JSON.stringify({ threads_access_token: 'http://127.0.0.1:3456/api/threads/oauth/callback' }),
+    });
+    assert.equal(badTok.status, 400);
+
+    // OAuth callback rejects missing/invalid CSRF state when auth is active
+    const badCb = await fetch(`${base}/api/threads/oauth/callback?code=abc&state=fake_state`);
+    assert.equal(badCb.status, 403);
+
+    // Change password invalidates previous session and returns fresh cookie
+    const chRes = await fetch(`${base}/api/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+      body: JSON.stringify({ current_password: 'PasswordKuat123', new_password: 'PasswordBaru456' }),
+    });
+    assert.equal(chRes.status, 200);
+    assert.equal((await fetch(`${base}/api/bootstrap`, { headers: { Cookie: cookiePair } })).status, 401);
+    const newCookie = (chRes.headers.get('set-cookie') || '').split(';')[0];
+    assert.equal((await fetch(`${base}/api/bootstrap`, { headers: { Cookie: newCookie } })).status, 200);
+
+    // Logout revokes session
+    await fetch(`${base}/api/auth/logout`, { method: 'POST', headers: { Cookie: newCookie } });
+    assert.equal((await fetch(`${base}/api/bootstrap`, { headers: { Cookie: newCookie } })).status, 401);
+
+    // Brute-force rate limiter triggers 429 after repeated failures
+    for (let i = 0; i < 10; i++) {
+      const r = await fetch(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'guruadmin', password: 'wrong' }),
+      });
+      assert.equal(r.status, 401);
+    }
+    const rl = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'guruadmin', password: 'wrong' }),
+    });
+    assert.equal(rl.status, 429);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     cleanup();

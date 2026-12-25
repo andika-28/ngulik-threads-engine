@@ -4,6 +4,25 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PUBLIC_DIR, SERVER_CONFIG, maskSecret, nowWibParts } from './config.js';
 import {
+  authenticateUser,
+  bootstrapAdminFromEnv,
+  buildClearSessionCookie,
+  buildSessionCookie,
+  changeAdminPassword,
+  checkRateLimit,
+  clearLoginFailures,
+  consumeOAuthState,
+  countAdmins,
+  createAdminUser,
+  createOAuthState,
+  createSession,
+  deleteSessionByReq,
+  getClientIp,
+  getSessionFromReq,
+  isAuthRequired,
+  recordLoginFailure,
+} from './auth.js';
+import {
   getDb,
   getSettings,
   saveSettings,
@@ -78,12 +97,15 @@ function publicSettings(settings) {
   };
 }
 
-function sendJson(res, status, data) {
+function sendJson(res, status, data, extraHeaders = {}) {
   const payload = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'same-origin',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(payload);
 }
@@ -194,6 +216,7 @@ function insertSwipeItem(db, item, sourceType = 'manual') {
 
 export function createAppServer({ db = getDb(), startWorker = false } = {}) {
   seedInitialData(db);
+  bootstrapAdminFromEnv(db);
   const worker = new AutomationWorker(db);
   if (startWorker) worker.start();
 
@@ -202,11 +225,111 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
     const pathname = reqUrl.pathname;
     const method = (req.method || 'GET').toUpperCase();
 
+    // Public health check (minimal payload, no secrets)
+    if (pathname === '/api/health' && method === 'GET') {
+      return sendJson(res, 200, { ok: true, service: 'ngulik-threads-engine' });
+    }
+
+    // Public Auth Endpoints
+    if (pathname === '/api/auth/status' && method === 'GET') {
+      const authReq = isAuthRequired(db);
+      const session = getSessionFromReq(db, req);
+      return sendJson(res, 200, {
+        auth_required: authReq,
+        has_admin: countAdmins(db) > 0,
+        authenticated: Boolean(session),
+        user: session ? { username: session.username } : null,
+      });
+    }
+
+    if (pathname === '/api/auth/setup' && method === 'POST') {
+      try {
+        if (countAdmins(db) > 0) {
+          return sendJson(res, 403, { error: 'Akun admin sudah dibuat. Silakan login.' });
+        }
+        const body = await readJsonBody(req);
+        const user = createAdminUser(db, { username: body.username, password: body.password });
+        const sess = createSession(db, user.id, req);
+        logEvent('auth_setup', `Akun admin "${user.username}" berhasil dibuat.`, 'success', {}, db);
+        return sendJson(res, 201, { ok: true, user: { username: user.username } }, {
+          'Set-Cookie': buildSessionCookie(sess.token, req),
+        });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Gagal membuat akun admin.' });
+      }
+    }
+
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      try {
+        const ip = getClientIp(req);
+        const limit = checkRateLimit(ip);
+        if (!limit.allowed) {
+          return sendJson(res, 429, { error: `Terlalu banyak percobaan login. Coba lagi dalam ${Math.ceil(limit.retryAfterSec / 60)} menit.` });
+        }
+        const body = await readJsonBody(req);
+        const user = authenticateUser(db, { username: body.username, password: body.password });
+        if (!user) {
+          recordLoginFailure(ip);
+          return sendJson(res, 401, { error: 'Username atau password salah.' });
+        }
+        clearLoginFailures(ip);
+        const sess = createSession(db, user.id, req);
+        logEvent('auth_login', `Admin "${user.username}" masuk.`, 'info', {}, db);
+        return sendJson(res, 200, { ok: true, user: { username: user.username } }, {
+          'Set-Cookie': buildSessionCookie(sess.token, req),
+        });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message || 'Gagal login.' });
+      }
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      deleteSessionByReq(db, req);
+      return sendJson(res, 200, { ok: true }, {
+        'Set-Cookie': buildClearSessionCookie(req),
+      });
+    }
+
+    // Serve login page & public stylesheet
+    if (pathname === '/login' && method === 'GET') {
+      return serveStatic('/login.html', res);
+    }
+
+    // Auth gate (applies whenever admin exists or AUTH_REQUIRED=true)
+    const authReq = isAuthRequired(db);
+    const session = getSessionFromReq(db, req);
+    const isOAuthCallback = pathname === '/api/threads/oauth/callback' && method === 'GET';
+    const isPublicAsset = pathname === '/styles.css' || pathname === '/login.html';
+
+    if (authReq && !session && !isOAuthCallback && !isPublicAsset) {
+      if (pathname.startsWith('/api/')) {
+        return sendJson(res, 401, { error: 'Silakan login terlebih dahulu.', auth_required: true });
+      }
+      res.writeHead(302, { Location: '/login', 'Cache-Control': 'no-store' });
+      res.end();
+      return;
+    }
+
     if (!pathname.startsWith('/api/')) {
       return serveStatic(pathname, res);
     }
 
     try {
+      // --- Change Password (requires active session) ---
+      if (pathname === '/api/auth/change-password' && method === 'POST') {
+        if (!session) return sendJson(res, 401, { error: 'Silakan login terlebih dahulu.' });
+        const body = await readJsonBody(req);
+        const user = changeAdminPassword(db, session.userId, {
+          currentPassword: body.current_password,
+          newPassword: body.new_password,
+        });
+        const newSess = createSession(db, user.id, req);
+        logEvent('auth_password_changed', `Password admin "${user.username}" diperbarui.`, 'info', {}, db);
+        return sendJson(res, 200, { ok: true }, {
+          'Set-Cookie': buildSessionCookie(newSess.token, req),
+        });
+      }
+
       // --- Bootstrap ---
       if (pathname === '/api/bootstrap' && method === 'GET') {
         const settings = getSettings(db);
@@ -219,6 +342,12 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
 
         return sendJson(res, 200, {
           now_wib: nowWibParts(),
+          auth: {
+            auth_required: authReq,
+            has_admin: countAdmins(db) > 0,
+            authenticated: Boolean(session),
+            user: session ? { username: session.username } : null,
+          },
           settings: publicSettings(settings),
           worker: worker.getStatus(),
           labels: { hooks: HOOK_LABELS, pillars: PILLAR_LABELS },
@@ -880,11 +1009,18 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
         }
       }
       if (pathname === '/api/threads/oauth/url' && method === 'GET') {
-        const url = buildOAuthAuthorizeUrl(getSettings(db));
+        const oauthState = createOAuthState(db);
+        const url = buildOAuthAuthorizeUrl(getSettings(db), oauthState);
         return sendJson(res, 200, { url });
       }
       if (pathname === '/api/threads/oauth/callback' && method === 'GET') {
         const code = reqUrl.searchParams.get('code');
+        const oauthState = reqUrl.searchParams.get('state') || '';
+        if (authReq && !consumeOAuthState(db, oauthState)) {
+          res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8' });
+          res.end('<h3>OAuth ditolak: state CSRF tidak valid atau kadaluarsa.</h3><a href="/?tab=settings">Kembali ke NgulikThreads</a>');
+          return;
+        }
         if (!code) {
           res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end('<h3>OAuth gagal: parameter code tidak ditemukan.</h3><a href="/">Kembali ke NgulikThreads</a>');
