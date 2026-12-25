@@ -611,8 +611,32 @@ td.num { font-family: var(--font-mono); text-align: right; white-space: nowrap; 
 .plan-card .badge { font-size: 10.5px; padding: 2px 7px; }
 
 /* Charts */
-.chart-box { width: 100%; min-height: 200px; }
+.chart-box { width: 100%; min-height: 215px; overflow: hidden; }
 .chart-box svg { width: 100%; height: auto; display: block; }
+.analytics-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.legend-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+}
 
 /* Logs */
 .log-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow-y: auto; font-family: var(--font-mono); font-size: 12px; }

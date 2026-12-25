@@ -885,19 +885,29 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
       // --- Analytics & Insights ---
       if (pathname === '/api/analytics' && method === 'GET') {
         const trackFilter = reqUrl.searchParams.get('track') || 'all';
-        const allMyPosts = listMyPosts({ limit: 500 }, db);
-        const filteredPosts = trackFilter === 'all' ? allMyPosts : allMyPosts.filter((p) => (p.content_track || 'organic') === trackFilter);
+        const allRawPosts = listMyPosts({ limit: 500 }, db);
+        const realPosts = allRawPosts.filter((p) => !p.is_demo);
+        const demoPosts = allRawPosts.filter((p) => p.is_demo);
+        // Never mix demo/test rows with real account posts!
+        const activeAll = realPosts.length > 0 ? realPosts : demoPosts;
+        const filteredPosts = trackFilter === 'all'
+          ? activeAll
+          : activeAll.filter((p) => (p.content_track || 'organic') === trackFilter);
         const snaps = listSnapshots(db);
+        const activeSnaps = realPosts.length > 0 ? snaps.filter((s) => !s.is_demo) : snaps;
         const swipes = listSwipePosts({ limit: 500 }, db);
         return sendJson(res, 200, {
-          summary: computeAnalyticsSummary(filteredPosts, snaps, swipes),
+          summary: computeAnalyticsSummary(filteredPosts, activeSnaps, swipes),
           posts: filteredPosts,
-          all_posts_count: allMyPosts.length,
+          all_posts_count: activeAll.length,
+          real_count: realPosts.length,
+          demo_count: demoPosts.length,
+          using_demo: realPosts.length === 0 && demoPosts.length > 0,
           track_stats: {
-            organic_count: allMyPosts.filter((p) => (p.content_track || 'organic') === 'organic').length,
-            affiliate_count: allMyPosts.filter((p) => p.content_track === 'affiliate').length,
+            organic_count: activeAll.filter((p) => (p.content_track || 'organic') === 'organic').length,
+            affiliate_count: activeAll.filter((p) => p.content_track === 'affiliate').length,
           },
-          snapshots: snaps,
+          snapshots: activeSnaps,
         });
       }
       if (pathname === '/api/analytics/sync' && method === 'POST') {

@@ -667,6 +667,21 @@ export function computeAnalyticsSummary(myPosts = [], snapshots = [], swipePosts
     }))
     .sort((a, b) => a.hour - b.hour);
 
+  // Full 24-hour slot map (00..23 WIB) so charts never look incomplete
+  const byHour24Wib = Array.from({ length: 24 }, (_, hour) => {
+    const found = hourMap.get(hour);
+    return found
+      ? {
+          hour,
+          label: `${String(hour).padStart(2, '0')}:00`,
+          count: found.count,
+          avgViews: Math.round(found.views / found.count),
+          totalViews: found.views,
+          avgER: Number((found.erSum / found.count).toFixed(2)),
+        }
+      : { hour, label: `${String(hour).padStart(2, '0')}:00`, count: 0, avgViews: 0, totalViews: 0, avgER: 0 };
+  });
+
   // Link placement comparison
   const withLink = activePosts.filter((p) => p.has_link_in_body);
   const withoutLink = activePosts.filter((p) => !p.has_link_in_body);
@@ -715,6 +730,7 @@ export function computeAnalyticsSummary(myPosts = [], snapshots = [], swipePosts
     byPillar,
     byLength,
     byHourWib,
+    byHour24Wib,
     linkImpact,
     topPosts,
     insights,

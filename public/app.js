@@ -173,27 +173,36 @@ function renderTrendSvg(snapshots) {
   if (!snapshots || snapshots.length < 2) {
     return '<div class="empty-state">Butuh minimal 2 hari snapshot data untuk grafik tren.</div>';
   }
-  const w = 620, h = 205, padL = 46, padR = 16, padT = 18, padB = 28;
-  const maxViews = Math.max(...snapshots.map((s) => s.views_24h || 0), 100);
-  const minFol = Math.min(...snapshots.map((s) => s.followers_count || 0));
-  const maxFol = Math.max(...snapshots.map((s) => s.followers_count || 0), minFol + 10);
+  const w = 620, h = 216, padL = 48, padR = 46, padT = 22, padB = 30;
+  const maxViews = Math.max(...snapshots.map((s) => s.views_24h || 0), 10);
+  const rawMinFol = Math.min(...snapshots.map((s) => s.followers_count || 0));
+  const rawMaxFol = Math.max(...snapshots.map((s) => s.followers_count || 0));
+  const folPad = rawMaxFol === rawMinFol ? Math.max(5, Math.round(rawMaxFol * 0.1)) : Math.max(2, Math.round((rawMaxFol - rawMinFol) * 0.18));
+  const minFol = Math.max(0, rawMinFol - folPad);
+  const maxFol = rawMaxFol + folPad;
   const xStep = (w - padL - padR) / Math.max(snapshots.length - 1, 1);
 
   const yViews = (v) => padT + (h - padT - padB) * (1 - v / maxViews);
   const yFol = (f) => padT + (h - padT - padB) * (1 - (f - minFol) / Math.max(maxFol - minFol, 1));
-  const viewPts = snapshots.map((s, i) => `${(padL + i * xStep).toFixed(1)},${yViews(s.views_24h || 0).toFixed(1)}`);
+  const viewCoords = snapshots.map((s, i) => ({ x: padL + i * xStep, y: yViews(s.views_24h || 0), v: s.views_24h || 0 }));
+  const folCoords = snapshots.map((s, i) => ({ x: padL + i * xStep, y: yFol(s.followers_count || 0), f: s.followers_count || 0 }));
+  const viewPts = viewCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`);
   const areaD = `M${padL},${h - padB} L${viewPts.join(' L')} L${(padL + (snapshots.length - 1) * xStep).toFixed(1)},${h - padB} Z`;
-  const folPts = snapshots.map((s, i) => `${(padL + i * xStep).toFixed(1)},${yFol(s.followers_count || 0).toFixed(1)}`).join(' ');
-  const xLabels = [0, Math.floor(snapshots.length / 2), snapshots.length - 1]
-    .filter((v, i, a) => a.indexOf(v) === i)
-    .map((idx) => `<text x="${(padL + idx * xStep).toFixed(1)}" y="${h - 7}" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--font-mono)">${esc((snapshots[idx].snapshot_date || '').slice(5))}</text>`)
-    .join('');
+  const folPts = folCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+
+  const labelIdxs = snapshots.length <= 7
+    ? snapshots.map((_, i) => i)
+    : [0, Math.floor(snapshots.length / 2), snapshots.length - 1];
+  const xLabels = [...new Set(labelIdxs)].map((idx) => {
+    const lbl = (snapshots[idx].snapshot_date || '').slice(5);
+    return `<text x="${(padL + idx * xStep).toFixed(1)}" y="${h - 8}" text-anchor="middle" fill="var(--muted)" font-size="10.5" font-family="var(--font-mono)">${esc(lbl)}</text>`;
+  }).join('');
 
   return `
     <svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Grafik tren views dan follower">
       <defs>
         <linearGradient id="gViews" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="var(--cyan)" stop-opacity="0.32" />
+          <stop offset="0%" stop-color="var(--cyan)" stop-opacity="0.30" />
           <stop offset="100%" stop-color="var(--cyan)" stop-opacity="0.02" />
         </linearGradient>
       </defs>
@@ -201,15 +210,19 @@ function renderTrendSvg(snapshots) {
       <line x1="${padL}" y1="${(padT + h - padB) / 2}" x2="${w - padR}" y2="${(padT + h - padB) / 2}" stroke="var(--border)" stroke-dasharray="3,3" />
       <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="var(--border-strong)" />
       <path d="${areaD}" fill="url(#gViews)" />
-      <polyline points="${viewPts.join(' ')}" fill="none" stroke="var(--cyan)" stroke-width="2.2" />
-      <polyline points="${folPts}" fill="none" stroke="var(--emerald)" stroke-width="2.4" stroke-dasharray="5,3" />
-      <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" fill="var(--cyan)" font-size="10" font-family="var(--font-mono)">${fmtNum(maxViews)}</text>
-      <text x="${padL - 6}" y="${h - padB}" text-anchor="end" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">0</text>
+      <polyline points="${viewPts.join(' ')}" fill="none" stroke="var(--cyan)" stroke-width="2.4" />
+      <polyline points="${folPts}" fill="none" stroke="var(--emerald)" stroke-width="2.4" stroke-dasharray="6,4" />
+      ${viewCoords.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.4" fill="var(--cyan)"><title>${fmtNum(p.v)} views</title></circle>`).join('')}
+      ${folCoords.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.4" fill="var(--emerald)"><title>${fmtNum(p.f)} followers</title></circle>`).join('')}
+      <text x="${padL - 7}" y="${padT + 4}" text-anchor="end" fill="var(--cyan)" font-size="10" font-family="var(--font-mono)">${fmtNum(maxViews)}</text>
+      <text x="${padL - 7}" y="${h - padB}" text-anchor="end" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">0</text>
+      <text x="${w - padR + 7}" y="${padT + 4}" text-anchor="start" fill="var(--emerald)" font-size="10" font-family="var(--font-mono)">${fmtNum(maxFol)}</text>
+      <text x="${w - padR + 7}" y="${h - padB}" text-anchor="start" fill="var(--emerald)" font-size="10" font-family="var(--font-mono)">${fmtNum(minFol)}</text>
       ${xLabels}
     </svg>
-    <div class="row small-muted" style="margin-top:6px;">
-      <span style="color:var(--cyan);">━━ Views/hari</span>
-      <span style="color:var(--emerald);">┅┅ Followers (${fmtNum(minFol)} → ${fmtNum(maxFol)})</span>
+    <div class="chart-legend">
+      <span><span class="legend-dot" style="background:var(--cyan);"></span>Views harian (sumbu kiri)</span>
+      <span><span class="legend-dot" style="background:var(--emerald);"></span>Followers (sumbu kanan: ${fmtNum(rawMinFol)} → ${fmtNum(rawMaxFol)})</span>
     </div>
   `;
 }
@@ -226,21 +239,59 @@ function renderBarList(items, colorClass = '') {
   `).join('');
 }
 
-function renderHourBars(hours) {
-  if (!hours || !hours.length) return '<div class="small-muted">Belum ada data jam tayang.</div>';
-  const max = Math.max(...hours.map((h) => h.avgViews || 0), 1);
+function renderHourBars(hoursInput) {
+  // Always normalize to full 24-hour WIB slots (00..23) inside a responsive SVG (never overflows card!)
+  const byHour = new Map((hoursInput || []).map((h) => [Number(h.hour), h]));
+  const hours = Array.from({ length: 24 }, (_, hr) => {
+    const f = byHour.get(hr);
+    return f || { hour: hr, label: `${String(hr).padStart(2, '0')}:00`, count: 0, avgViews: 0 };
+  });
+  const activeCount = hours.filter((h) => h.count > 0).length;
+  if (!activeCount) return '<div class="empty-state">Belum ada data jam tayang.</div>';
+
+  const maxViews = Math.max(...hours.map((h) => h.avgViews || 0), 1);
+  const bestHour = [...hours].sort((a, b) => (b.avgViews || 0) - (a.avgViews || 0))[0];
+
+  const w = 620, h = 216, padL = 12, padR = 12, padT = 26, padB = 30;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const slotW = plotW / 24;
+  const barW = Math.max(10, slotW - 6);
+
+  const barsSvg = hours.map((hr, i) => {
+    const x = padL + i * slotW + (slotW - barW) / 2;
+    const isBest = hr.count > 0 && hr.hour === bestHour.hour && hr.avgViews > 0;
+    const hasPost = hr.count > 0;
+    const bh = hasPost ? Math.max(10, Math.round((hr.avgViews / maxViews) * plotH)) : 4;
+    const y = padT + plotH - bh;
+    const fill = !hasPost ? 'var(--border)' : (isBest ? 'url(#gBestBar)' : 'var(--emerald)');
+    const showVal = hasPost && (hr.avgViews >= maxViews * 0.08 || isBest);
+    const valTxt = hr.avgViews >= 1000 ? `${(hr.avgViews / 1000).toFixed(1)}k` : String(hr.avgViews);
+    return `
+      <g>
+        <title>${hr.label} WIB — ${hr.count} post · rata-rata ${fmtNum(hr.avgViews)} views</title>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3.5" fill="${fill}" opacity="${hasPost ? '0.96' : '0.45'}" />
+        ${showVal ? `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" fill="${isBest ? 'var(--amber)' : 'var(--muted)'}" font-size="9.2" font-weight="${isBest ? '700' : '500'}" font-family="var(--font-mono)">${esc(valTxt)}</text>` : ''}
+        <text x="${(x + barW / 2).toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="${hasPost ? 'var(--text)' : 'var(--muted)'}" font-size="9.5" font-weight="${isBest ? '700' : '400'}" font-family="var(--font-mono)">${String(hr.hour).padStart(2, '0')}</text>
+      </g>
+    `;
+  }).join('');
+
   return `
-    <div style="display:flex;align-items:flex-end;gap:10px;height:150px;padding:12px 4px 4px;border-bottom:1px solid var(--border-strong);">
-      ${hours.map((h) => {
-        const pct = Math.max(10, Math.round((h.avgViews / max) * 100));
-        return `
-          <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:5px;min-width:34px;">
-            <span class="mono" style="font-size:10px;color:var(--muted);">${fmtNum(h.avgViews)}</span>
-            <div style="width:100%;max-width:44px;height:${pct}px;background:linear-gradient(180deg,var(--amber),var(--emerald));border-radius:6px 6px 2px 2px;" title="${h.label} WIB: ${fmtNum(h.avgViews)} views avg"></div>
-            <span class="mono" style="font-size:10.5px;">${esc(h.label.slice(0, 2))}</span>
-          </div>
-        `;
-      }).join('')}
+    <svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Slot jam tayang 24 jam WIB">
+      <defs>
+        <linearGradient id="gBestBar" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--amber)" />
+          <stop offset="100%" stop-color="var(--emerald)" />
+        </linearGradient>
+      </defs>
+      <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="var(--border-strong)" />
+      ${barsSvg}
+    </svg>
+    <div class="chart-legend">
+      <span><span class="legend-dot" style="background:var(--amber);"></span>Terbaik: <strong>${esc(bestHour.label)} WIB</strong> (${fmtNum(bestHour.avgViews)} views avg)</span>
+      <span><span class="legend-dot" style="background:var(--emerald);"></span>Slot aktif (${activeCount}/24 jam)</span>
+      <span><span class="legend-dot" style="background:var(--border-strong);"></span>Belum ada post</span>
     </div>
   `;
 }
@@ -1437,53 +1488,106 @@ function renderAnalytics() {
   const sum = state.analytics?.summary;
   const posts = state.analytics?.posts || [];
   const tStats = state.analytics?.track_stats || { organic_count: 0, affiliate_count: 0 };
+  const demoCount = Number(state.analytics?.demo_count || 0);
+  const realCount = Number(state.analytics?.real_count || 0);
   if (!sum) return;
+
+  const username = state.bootstrap?.settings?.threads_username || '';
 
   el.innerHTML = `
     <div class="card" style="margin-bottom:16px;">
-      <div class="space-between" style="margin-bottom:12px;">
+      <div class="analytics-toolbar">
         <div class="row">
           <button class="btn btn-sm ${state.analyticsTrack === 'all' ? 'btn-primary' : 'btn-secondary'}" data-at="all" type="button">Semua (${tStats.organic_count + tStats.affiliate_count})</button>
           <button class="btn btn-sm ${state.analyticsTrack === 'organic' ? 'btn-primary' : 'btn-secondary'}" data-at="organic" type="button">Organik (${tStats.organic_count})</button>
           <button class="btn btn-sm ${state.analyticsTrack === 'affiliate' ? 'btn-amber' : 'btn-secondary'}" data-at="affiliate" type="button">Affiliate (${tStats.affiliate_count})</button>
+          <span class="badge ${sum.usingDemo ? 'badge-amber' : 'badge-emerald'}">${sum.usingDemo ? 'DATA SIMULASI' : `DATA ASLI ${username ? `@${esc(username)}` : 'AKUN'}`}</span>
         </div>
         <div class="row">
           <button class="btn btn-sm btn-primary" id="an-sync" type="button">↻ Sinkron Threads API</button>
           <button class="btn btn-sm btn-secondary" id="an-import" type="button">Impor CSV</button>
-          ${sum.usingDemo
-            ? '<button class="btn btn-sm btn-danger" id="an-clear-demo" type="button">Hapus Simulasi</button>'
-            : '<button class="btn btn-sm btn-amber" id="an-load-demo" type="button">Uji Data Simulasi</button>'}
+          ${demoCount > 0
+            ? `<button class="btn btn-sm btn-danger" id="an-clear-demo" type="button">Hapus Simulasi (${demoCount})</button>`
+            : (realCount === 0 ? '<button class="btn btn-sm btn-amber" id="an-load-demo" type="button">Uji Data Simulasi</button>' : '')}
         </div>
       </div>
     </div>
 
-    <div class="grid-2" style="margin-bottom:16px;">
-      <div class="card"><div class="card-head"><h3>Tren Views &amp; Follower</h3></div><div class="chart-box">${renderTrendSvg(sum.snapshots)}</div></div>
-      <div class="card"><div class="card-head"><h3>Jam Tayang Terbaik (WIB)</h3></div>${renderHourBars(sum.byHourWib)}</div>
+    <div class="grid-kpi">
+      <div class="kpi emerald">
+        <div class="kpi-label">Followers ${username ? `@${esc(username)}` : ''}</div>
+        <div class="kpi-value">${fmtNum(sum.followersNow)}</div>
+        <div class="kpi-sub">${sum.followersDelta >= 0 ? '+' : ''}${fmtNum(sum.followersDelta)} perubahan snapshot</div>
+      </div>
+      <div class="kpi cyan">
+        <div class="kpi-label">Total Views Post</div>
+        <div class="kpi-value">${fmtNum(sum.totals.views)}</div>
+        <div class="kpi-sub">Rata-rata ${fmtNum(sum.avgViews)} views / post</div>
+      </div>
+      <div class="kpi amber">
+        <div class="kpi-label">Avg Engagement Rate</div>
+        <div class="kpi-value">${sum.avgER}%</div>
+        <div class="kpi-sub">${fmtNum(sum.totals.likes)} likes · ${fmtNum(sum.totals.replies)} reply · ${fmtNum(sum.totals.reposts)} repost</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label">Total Post Dianalisis</div>
+        <div class="kpi-value">${fmtNum(sum.postsCount)}</div>
+        <div class="kpi-sub">${tStats.organic_count} organik · ${tStats.affiliate_count} affiliate</div>
+      </div>
     </div>
 
     <div class="grid-2" style="margin-bottom:16px;">
-      <div class="card"><div class="card-head"><h3>Hook Pemenang</h3></div>${renderBarList(sum.byHook, '')}</div>
-      <div class="card"><div class="card-head"><h3>Perbandingan Link di Badan Post</h3></div>
-        <div class="form-grid-2">
-          <div style="padding:12px;border-radius:9px;background:var(--bg-soft);border:1px solid var(--border);"><div class="small-muted">Tanpa link (${sum.linkImpact.withoutLinkCount})</div><div class="mono" style="font-size:22px;font-weight:800;color:var(--emerald);">${fmtNum(sum.linkImpact.withoutLinkAvgViews)} avg</div></div>
-          <div style="padding:12px;border-radius:9px;background:var(--bg-soft);border:1px solid var(--border);"><div class="small-muted">Ada link (${sum.linkImpact.withLinkCount})</div><div class="mono" style="font-size:22px;font-weight:800;color:var(--rose);">${fmtNum(sum.linkImpact.withLinkAvgViews)} avg</div></div>
+      <div class="card">
+        <div class="card-head"><h3>Tren Views &amp; Follower</h3><span class="card-note">${sum.snapshots?.length || 0} hari snapshot</span></div>
+        <div class="chart-box">${renderTrendSvg(sum.snapshots)}</div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Jam Tayang Terbaik (00–23 WIB)</h3><span class="card-note">Rata-rata views per slot</span></div>
+        <div class="chart-box">${renderHourBars(sum.byHour24Wib || sum.byHourWib)}</div>
+      </div>
+    </div>
+
+    <div class="grid-3" style="margin-bottom:16px;">
+      <div class="card">
+        <div class="card-head"><h3>Hook Pemenang</h3><span class="card-note">Views avg</span></div>
+        ${renderBarList(sum.byHook, '')}
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Performa Pilar</h3><span class="card-note">Views avg</span></div>
+        ${renderBarList(sum.byPillar, 'cyan')}
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>Efek Link &amp; Panjang Post</h3></div>
+        <div class="stack" style="gap:10px;">
+          <div class="form-grid-2">
+            <div style="padding:10px;border-radius:9px;background:var(--bg-soft);border:1px solid var(--border);"><div class="small-muted">Tanpa link (${sum.linkImpact.withoutLinkCount})</div><div class="mono" style="font-size:18px;font-weight:800;color:var(--emerald);">${fmtNum(sum.linkImpact.withoutLinkAvgViews)}</div></div>
+            <div style="padding:10px;border-radius:9px;background:var(--bg-soft);border:1px solid var(--border);"><div class="small-muted">Ada link (${sum.linkImpact.withLinkCount})</div><div class="mono" style="font-size:18px;font-weight:800;color:var(--rose);">${fmtNum(sum.linkImpact.withLinkAvgViews)}</div></div>
+          </div>
+          ${renderBarList(sum.byLength, 'amber')}
         </div>
       </div>
     </div>
 
     <div class="card">
-      <div class="card-head"><h3>Daftar Postingan (${posts.length})</h3></div>
+      <div class="card-head">
+        <h3>Daftar Postingan (${posts.length})</h3>
+        <span class="card-note">${sum.usingDemo ? 'Data Simulasi' : `Asli dari ${username ? `@${esc(username)}` : 'Threads API'}`} · urut views tertinggi</span>
+      </div>
       ${posts.length ? `
         <div class="table-wrap"><table>
-          <thead><tr><th>Post</th><th>Jalur / Hook</th><th style="text-align:right;">Views</th><th style="text-align:right;">Reply</th><th style="text-align:right;">ER%</th><th>Aksi</th></tr></thead>
+          <thead><tr><th>Postingan</th><th>Jalur / Pilar / Hook</th><th style="text-align:right;">Views</th><th style="text-align:right;">Likes</th><th style="text-align:right;">Reply</th><th style="text-align:right;">Repost</th><th style="text-align:right;">ER%</th><th>Aksi</th></tr></thead>
           <tbody>
             ${[...posts].sort((a, b) => (b.views || 0) - (a.views || 0)).map((p) => `
               <tr>
-                <td style="max-width:340px;">${esc((p.text || '').slice(0, 140))}</td>
-                <td>${trackBadge(p.content_track || 'organic')} <span class="small-muted">${esc(hookLabel(p.hook_type))}</span></td>
+                <td style="max-width:340px;">
+                  <div style="white-space:pre-wrap;font-size:12.5px;">${esc((p.text || '').slice(0, 150))}${(p.text || '').length > 150 ? '…' : ''}</div>
+                  <div class="small-muted">${esc(fmtDateTimeWib(p.posted_at))}${p.has_link_in_body ? ' · <span style="color:var(--rose)">Link di body</span>' : ''}${p.permalink ? ` · <a href="${esc(p.permalink)}" target="_blank" rel="noreferrer" style="color:var(--cyan);">Buka ↗</a>` : ''}</div>
+                </td>
+                <td>${trackBadge(p.content_track || 'organic')} <span class="badge badge-muted">${esc(pillarLabel(p.pillar))}</span><br/><span class="small-muted">${esc(hookLabel(p.hook_type))}</span></td>
                 <td class="num">${fmtNum(p.views)}</td>
+                <td class="num">${fmtNum(p.likes)}</td>
                 <td class="num">${fmtNum(p.replies_count)}</td>
+                <td class="num">${fmtNum(p.reposts)}</td>
                 <td class="num" style="color:var(--emerald);">${p.engagement_rate}%</td>
                 <td><button class="btn-ghost-sm" data-promote="${esc(p.id)}" type="button">Jadikan Ide</button></td>
               </tr>

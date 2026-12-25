@@ -189,6 +189,24 @@ test('HTTP API: separates organic vs affiliate tracks cleanly', async () => {
     assert.ok(anAll.track_stats.affiliate_count >= 1);
     const anOrg = await (await fetch(`${base}/api/analytics?track=organic`)).json();
     assert.ok(anOrg.posts.every((p) => p.content_track === 'organic'));
+    assert.equal(anOrg.summary.byHour24Wib.length, 24);
+
+    // When real (is_demo=0) posts exist, demo posts must NEVER be mixed into Daftar Postingan!
+    db.prepare(`
+      INSERT INTO my_threads_posts (
+        id, threads_media_id, text, media_type, permalink, topic_tag, pillar, content_track, hook_type,
+        posted_at, views, likes, replies_count, reposts, quotes, shares,
+        engagement_rate, conversation_score, char_count, has_link_in_body, source, is_demo, last_synced_at
+      ) VALUES ('mp_real_1', 'real_1', 'Post asli akun bukan demo', 'TEXT_POST', '', '', 'pesantren_tech', 'organic', 'cerita_pendek',
+        '2026-12-25T04:00:00.000Z', 500, 20, 4, 2, 0, 0, 5.2, 7.6, 25, 0, 'api', 0, '2026-12-25T04:00:00.000Z')
+    `).run();
+    const anMixed = await (await fetch(`${base}/api/analytics`)).json();
+    assert.equal(anMixed.real_count, 1);
+    assert.ok(anMixed.demo_count >= 10);
+    assert.equal(anMixed.posts.length, 1);
+    assert.equal(anMixed.posts[0].id, 'mp_real_1');
+    assert.equal(anMixed.using_demo, false);
+
     clearDemoAnalytics(db);
   } finally {
     await new Promise((resolve) => server.close(resolve));
