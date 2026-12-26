@@ -26,6 +26,14 @@ const state = {
   queueTrack: 'all',
   queueStatus: 'all',
   analyticsTrack: 'all',
+  analyticsFilters: {
+    sort: 'views_desc',
+    q: '',
+    pillar: 'all',
+    hook: 'all',
+    link: 'all',
+    period: 'all',
+  },
   studio: {
     swipe_id: '',
     source_text: '',
@@ -1935,34 +1943,136 @@ function renderAnalytics() {
     </div>
 
     <div class="card">
-      <div class="card-head">
-        <h3>Daftar Postingan (${posts.length})</h3>
-        <span class="card-note">${sum.usingDemo ? 'Data Simulasi' : `Asli dari ${username ? `@${esc(username)}` : 'Threads API'}`} · urut views tertinggi</span>
-      </div>
-      ${posts.length ? `
-        <div class="table-wrap"><table>
-          <thead><tr><th>Postingan</th><th>Jalur / Pilar / Hook</th><th style="text-align:right;">Views</th><th style="text-align:right;">Likes</th><th style="text-align:right;">Reply</th><th style="text-align:right;">Repost</th><th style="text-align:right;">ER%</th><th>Aksi</th></tr></thead>
-          <tbody>
-            ${[...posts].sort((a, b) => (b.views || 0) - (a.views || 0)).map((p) => `
-              <tr>
-                <td style="max-width:340px;">
-                  <div style="white-space:pre-wrap;font-size:12.5px;">${esc((p.text || '').slice(0, 150))}${(p.text || '').length > 150 ? '…' : ''}</div>
-                  <div class="small-muted">${esc(fmtDateTimeWib(p.posted_at))}${p.has_link_in_body ? ' · <span style="color:var(--rose)">Link di body</span>' : ''}${p.permalink ? ` · <a href="${esc(p.permalink)}" target="_blank" rel="noreferrer" style="color:var(--cyan);">Buka ↗</a>` : ''}</div>
-                </td>
-                <td>${trackBadge(p.content_track || 'organic')} <span class="badge badge-muted">${esc(pillarLabel(p.pillar))}</span><br/><span class="small-muted">${esc(hookLabel(p.hook_type))}</span></td>
-                <td class="num">${fmtNum(p.views)}</td>
-                <td class="num">${fmtNum(p.likes)}</td>
-                <td class="num">${fmtNum(p.replies_count)}</td>
-                <td class="num">${fmtNum(p.reposts)}</td>
-                <td class="num" style="color:var(--emerald);">${p.engagement_rate}%</td>
-                <td><button class="btn-ghost-sm" data-promote="${esc(p.id)}" type="button">Jadikan Ide</button></td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table></div>
-      ` : '<div class="empty-state">Belum ada data postingan di filter ini.</div>'}
+      ${(() => {
+        const af = state.analyticsFilters;
+        const pillars = state.bootstrap?.labels?.pillars || {};
+        const hooks = state.bootstrap?.labels?.hooks || {};
+        const sortLabels = {
+          views_desc: 'Views Terbanyak',
+          newest: 'Terbaru',
+          oldest: 'Terlama',
+          er_desc: 'Rating / ER% Tertinggi',
+          conv_desc: 'Skor Diskusi Tertinggi',
+          likes_desc: 'Likes Terbanyak',
+          replies_desc: 'Reply Terbanyak',
+          reposts_desc: 'Repost Terbanyak',
+          views_asc: 'Views Terendah',
+        };
+        const nowMs = Date.now();
+        const filteredRows = posts.filter((p) => {
+          if (af.pillar !== 'all' && p.pillar !== af.pillar) return false;
+          if (af.hook !== 'all' && p.hook_type !== af.hook) return false;
+          if (af.link === 'with' && !p.has_link_in_body) return false;
+          if (af.link === 'without' && p.has_link_in_body) return false;
+          if (af.period === '7d' || af.period === '30d') {
+            const days = af.period === '7d' ? 7 : 30;
+            const t = p.posted_at ? new Date(p.posted_at).getTime() : 0;
+            if (!t || (nowMs - t) > days * 86400_000) return false;
+          }
+          if (af.q) {
+            const q = af.q.toLowerCase();
+            if (!String(p.text || '').toLowerCase().includes(q) && !String(p.topic_tag || '').toLowerCase().includes(q)) return false;
+          }
+          return true;
+        });
+        const sortedRows = [...filteredRows].sort((a, b) => {
+          switch (af.sort) {
+            case 'newest': return (new Date(b.posted_at || 0).getTime()) - (new Date(a.posted_at || 0).getTime());
+            case 'oldest': return (new Date(a.posted_at || 0).getTime()) - (new Date(b.posted_at || 0).getTime());
+            case 'er_desc': return (b.engagement_rate || 0) - (a.engagement_rate || 0) || (b.views || 0) - (a.views || 0);
+            case 'conv_desc': return (b.conversation_score || 0) - (a.conversation_score || 0) || (b.replies_count || 0) - (a.replies_count || 0);
+            case 'likes_desc': return (b.likes || 0) - (a.likes || 0);
+            case 'replies_desc': return (b.replies_count || 0) - (a.replies_count || 0);
+            case 'reposts_desc': return (b.reposts || 0) - (a.reposts || 0);
+            case 'views_asc': return (a.views || 0) - (b.views || 0);
+            case 'views_desc':
+            default: return (b.views || 0) - (a.views || 0);
+          }
+        });
+        const hasActiveFilter = af.q || af.pillar !== 'all' || af.hook !== 'all' || af.link !== 'all' || af.period !== 'all' || af.sort !== 'views_desc';
+        return `
+          <div class="card-head">
+            <div>
+              <h3>Daftar Postingan (${sortedRows.length}${sortedRows.length !== posts.length ? ` / ${posts.length}` : ''})</h3>
+              <span class="card-note">${sum.usingDemo ? 'Data Simulasi' : `Asli dari ${username ? `@${esc(username)}` : 'Threads API'}`} · urut: <strong>${esc(sortLabels[af.sort] || 'Views Terbanyak')}</strong></span>
+            </div>
+            ${hasActiveFilter ? '<button class="btn-ghost-sm" id="af-reset" type="button">↺ Reset Filter</button>' : ''}
+          </div>
+
+          <div class="row" style="margin-bottom:12px;gap:8px;">
+            <input type="text" id="af-q" placeholder="Cari kata di postingan..." value="${esc(af.q)}" style="flex:1;min-width:170px;padding:7px 10px;font-size:12.5px;" />
+            <select id="af-sort" style="width:auto;padding:7px 10px;font-size:12.5px;" aria-label="Urutkan postingan">
+              <option value="views_desc" ${af.sort === 'views_desc' ? 'selected' : ''}>Urut: Views Terbanyak</option>
+              <option value="newest" ${af.sort === 'newest' ? 'selected' : ''}>Urut: Terbaru</option>
+              <option value="oldest" ${af.sort === 'oldest' ? 'selected' : ''}>Urut: Terlama</option>
+              <option value="er_desc" ${af.sort === 'er_desc' ? 'selected' : ''}>Urut: Rating / ER% Tertinggi</option>
+              <option value="conv_desc" ${af.sort === 'conv_desc' ? 'selected' : ''}>Urut: Skor Diskusi Tertinggi</option>
+              <option value="likes_desc" ${af.sort === 'likes_desc' ? 'selected' : ''}>Urut: Likes Terbanyak</option>
+              <option value="replies_desc" ${af.sort === 'replies_desc' ? 'selected' : ''}>Urut: Reply Terbanyak</option>
+              <option value="reposts_desc" ${af.sort === 'reposts_desc' ? 'selected' : ''}>Urut: Repost Terbanyak</option>
+              <option value="views_asc" ${af.sort === 'views_asc' ? 'selected' : ''}>Urut: Views Terendah</option>
+            </select>
+            <select id="af-period" style="width:auto;padding:7px 10px;font-size:12.5px;" aria-label="Filter periode">
+              <option value="all" ${af.period === 'all' ? 'selected' : ''}>Semua Waktu</option>
+              <option value="7d" ${af.period === '7d' ? 'selected' : ''}>7 Hari Terakhir</option>
+              <option value="30d" ${af.period === '30d' ? 'selected' : ''}>30 Hari Terakhir</option>
+            </select>
+            <select id="af-pillar" style="width:auto;padding:7px 10px;font-size:12.5px;" aria-label="Filter pilar">
+              <option value="all" ${af.pillar === 'all' ? 'selected' : ''}>Semua Pilar</option>
+              ${Object.entries(pillars).map(([k, v]) => `<option value="${esc(k)}" ${af.pillar === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+            </select>
+            <select id="af-hook" style="width:auto;padding:7px 10px;font-size:12.5px;" aria-label="Filter hook">
+              <option value="all" ${af.hook === 'all' ? 'selected' : ''}>Semua Hook</option>
+              ${Object.entries(hooks).map(([k, v]) => `<option value="${esc(k)}" ${af.hook === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+            </select>
+            <select id="af-link" style="width:auto;padding:7px 10px;font-size:12.5px;" aria-label="Filter link">
+              <option value="all" ${af.link === 'all' ? 'selected' : ''}>Semua Link</option>
+              <option value="without" ${af.link === 'without' ? 'selected' : ''}>Tanpa Link</option>
+              <option value="with" ${af.link === 'with' ? 'selected' : ''}>Ada Link di Post</option>
+            </select>
+          </div>
+
+          ${sortedRows.length ? `
+            <div class="table-wrap"><table>
+              <thead><tr><th>Postingan</th><th>Jalur / Pilar / Hook</th><th style="text-align:right;">Views</th><th style="text-align:right;">Likes</th><th style="text-align:right;">Reply</th><th style="text-align:right;">Repost</th><th style="text-align:right;">ER%</th><th style="text-align:right;">Diskusi</th><th>Aksi</th></tr></thead>
+              <tbody>
+                ${sortedRows.map((p) => `
+                  <tr>
+                    <td style="max-width:340px;">
+                      <div style="white-space:pre-wrap;font-size:12.5px;">${esc((p.text || '').slice(0, 150))}${(p.text || '').length > 150 ? '…' : ''}</div>
+                      <div class="small-muted">${esc(fmtDateTimeWib(p.posted_at))}${p.has_link_in_body ? ' · <span style="color:var(--rose)">Link di body</span>' : ''}${p.permalink ? ` · <a href="${esc(p.permalink)}" target="_blank" rel="noreferrer" style="color:var(--cyan);">Buka ↗</a>` : ''}</div>
+                    </td>
+                    <td>${trackBadge(p.content_track || 'organic')} <span class="badge badge-muted">${esc(pillarLabel(p.pillar))}</span><br/><span class="small-muted">${esc(hookLabel(p.hook_type))}</span></td>
+                    <td class="num">${fmtNum(p.views)}</td>
+                    <td class="num">${fmtNum(p.likes)}</td>
+                    <td class="num">${fmtNum(p.replies_count)}</td>
+                    <td class="num">${fmtNum(p.reposts)}</td>
+                    <td class="num" style="color:var(--emerald);">${p.engagement_rate}%</td>
+                    <td class="num" style="color:var(--amber);">${p.conversation_score || 0}</td>
+                    <td><button class="btn-ghost-sm" data-promote="${esc(p.id)}" type="button" style="white-space:nowrap;">Jadikan Ide</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table></div>
+          ` : '<div class="empty-state">Tidak ada postingan yang cocok dengan filter ini. Klik <strong>↺ Reset Filter</strong>.</div>'}
+        `;
+      })()}
     </div>
   `;
+
+  el.querySelector('#af-q')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { state.analyticsFilters.q = e.target.value; renderAnalytics(); }
+  });
+  el.querySelector('#af-q')?.addEventListener('change', (e) => { state.analyticsFilters.q = e.target.value; renderAnalytics(); });
+  el.querySelector('#af-sort')?.addEventListener('change', (e) => { state.analyticsFilters.sort = e.target.value; renderAnalytics(); });
+  el.querySelector('#af-period')?.addEventListener('change', (e) => { state.analyticsFilters.period = e.target.value; renderAnalytics(); });
+  el.querySelector('#af-pillar')?.addEventListener('change', (e) => { state.analyticsFilters.pillar = e.target.value; renderAnalytics(); });
+  el.querySelector('#af-hook')?.addEventListener('change', (e) => { state.analyticsFilters.hook = e.target.value; renderAnalytics(); });
+  el.querySelector('#af-link')?.addEventListener('change', (e) => { state.analyticsFilters.link = e.target.value; renderAnalytics(); });
+  el.querySelector('#af-reset')?.addEventListener('click', () => {
+    state.analyticsFilters = { sort: 'views_desc', q: '', pillar: 'all', hook: 'all', link: 'all', period: 'all' };
+    renderAnalytics();
+  });
 
   el.querySelectorAll('[data-at]').forEach((b) => b.addEventListener('click', async () => { state.analyticsTrack = b.dataset.at; await loadAnalyticsOnly(); renderAnalytics(); }));
   el.querySelector('#an-sync').addEventListener('click', async () => {
