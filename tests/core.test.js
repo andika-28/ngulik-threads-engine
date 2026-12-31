@@ -371,6 +371,7 @@ test('security & auth: setup, login gate, cookie, logout, setup lockout, rate li
     const cookieHeader = setupRes.headers.get('set-cookie') || '';
     assert.ok(cookieHeader.includes('HttpOnly'));
     assert.ok(cookieHeader.includes('SameSite=Lax'));
+    assert.ok(cookieHeader.includes('Max-Age=7776000'));
     const cookiePair = cookieHeader.split(';')[0];
 
     // Second setup attempt is strictly blocked

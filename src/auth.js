@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 
 const SESSION_COOKIE = 'ngulik_session';
-const SESSION_TTL_MS = 7 * 86400_000; // 7 hari
+const SESSION_TTL_MS = 90 * 86400_000; // 90 hari (praktis untuk pemakaian pribadi)
 const OAUTH_STATE_TTL_MS = 10 * 60_000; // 10 menit
 const RATE_WINDOW_MS = 15 * 60_000; // 15 menit
 const RATE_MAX_FAILURES = 10;
