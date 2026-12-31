@@ -15,7 +15,7 @@ import {
   validateTopicTag,
 } from '../src/analyzer.js';
 import { generateAtmVariations, generateWeeklyPlan } from '../src/remixer.js';
-import { assertSafeExternalUrl } from '../src/threadsClient.js';
+import { assertSafeExternalUrl, extractExactUserIdFromJson } from '../src/threadsClient.js';
 import { createAppServer } from '../src/server.js';
 import { seedInitialData, loadDemoAnalytics, clearDemoAnalytics } from '../src/seed.js';
 import { resetRateLimitsForTest } from '../src/auth.js';
@@ -98,6 +98,8 @@ test('security: SSRF guard blocks localhost and private IPs', async () => {
   await assert.rejects(() => assertSafeExternalUrl('http://127.0.0.1:3456/api/settings'));
   await assert.rejects(() => assertSafeExternalUrl('http://localhost/admin'));
   await assert.rejects(() => assertSafeExternalUrl('http://169.254.169.254/latest/meta-data/'));
+  assert.equal(extractExactUserIdFromJson('{"access_token":"x","user_id":29562350660059135}'), '29562350660059135');
+  assert.equal(extractExactUserIdFromJson('{"access_token":"x","user_id":"29562350660059135"}'), '29562350660059135');
   await assert.rejects(() => assertSafeExternalUrl('file:///etc/passwd'));
 });
 

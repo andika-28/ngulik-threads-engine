@@ -503,6 +503,11 @@ export function buildOAuthAuthorizeUrl(settings = {}, state = '') {
   return url.toString();
 }
 
+export function extractExactUserIdFromJson(rawText) {
+  const match = String(rawText || '').match(/"user_id"\s*:\s*"?(\d+)"?/);
+  return match ? match[1] : '';
+}
+
 export async function exchangeCodeForLongLivedToken({ code, settings }) {
   const form = new URLSearchParams({
     client_id: settings.threads_app_id,
@@ -518,10 +523,18 @@ export async function exchangeCodeForLongLivedToken({ code, settings }) {
     body: form.toString(),
     signal: AbortSignal.timeout(15000),
   });
-  const shortData = await shortRes.json();
+  const shortRaw = await shortRes.text();
+  let shortData = {};
+  try {
+    shortData = JSON.parse(shortRaw);
+  } catch {
+    shortData = {};
+  }
   if (!shortRes.ok || !shortData.access_token) {
     throw new Error(shortData?.error_message || shortData?.error?.message || 'Gagal menukar authorization code.');
   }
+  // Meta returns user_id as a 64-bit integer (> Number.MAX_SAFE_INTEGER), so JSON.parse rounds it!
+  let exactUserId = extractExactUserIdFromJson(shortRaw) || String(shortData.user_id || '');
 
   // Upgrade to 60-day long-lived token
   const longUrl = new URL(SERVER_CONFIG.threadsLongLivedUrl);
@@ -530,19 +543,22 @@ export async function exchangeCodeForLongLivedToken({ code, settings }) {
   longUrl.searchParams.set('access_token', shortData.access_token);
 
   const longRes = await fetch(longUrl.toString(), { signal: AbortSignal.timeout(15000) });
-  const longData = await longRes.json();
-  if (!longRes.ok || !longData.access_token) {
-    return {
-      access_token: shortData.access_token,
-      user_id: String(shortData.user_id || ''),
-      expires_in: 3600,
-      long_lived: false,
-    };
+  const longData = await longRes.json().catch(() => ({}));
+  const finalToken = (longRes.ok && longData.access_token) ? longData.access_token : shortData.access_token;
+  let username = '';
+  try {
+    const me = await new ThreadsApiClient({ threads_access_token: finalToken }).getMe();
+    if (me?.id) exactUserId = String(me.id);
+    if (me?.username) username = String(me.username);
+  } catch {
+    // fallback to regex-extracted user_id from raw JSON
   }
+
   return {
-    access_token: longData.access_token,
-    user_id: String(shortData.user_id || ''),
-    expires_in: longData.expires_in || 5184000,
-    long_lived: true,
+    access_token: finalToken,
+    user_id: exactUserId,
+    username,
+    expires_in: (longRes.ok && longData.access_token) ? (longData.expires_in || 5184000) : 3600,
+    long_lived: Boolean(longRes.ok && longData.access_token),
   };
 }

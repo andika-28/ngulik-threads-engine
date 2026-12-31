@@ -406,6 +406,11 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
             error: 'Yang kamu tempel adalah URL, bukan Gemini API Key (biasanya dimulai dengan AIza...).',
           });
         }
+        if (patch.threads_app_secret && patch.threads_app_secret.includes('•')) {
+          return sendJson(res, 400, {
+            error: 'Yang kamu tempel masih tanda sensor (••••). Klik tombol "Tampilkan" dulu di Meta Dashboard lalu salin kode asli.',
+          });
+        }
         if (patch.posting_slots_wib !== undefined && Array.isArray(patch.posting_slots_wib)) {
           patch.posting_slots_wib = patch.posting_slots_wib
             .map((x) => String(x || '').trim())
@@ -1203,10 +1208,12 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
         }
         try {
           const exchanged = await exchangeCodeForLongLivedToken({ code, settings: getSettings(db) });
-          saveSettings({
+          const oauthPatch = {
             threads_access_token: exchanged.access_token,
             threads_user_id: exchanged.user_id,
-          }, db);
+          };
+          if (exchanged.username) oauthPatch.threads_username = exchanged.username;
+          saveSettings(oauthPatch, db);
           logEvent('oauth_connected', `Akun Threads terhubung (long-lived: ${exchanged.long_lived ? 'Ya, 60 hari' : 'Sementara'}).`, 'success', { user_id: exchanged.user_id }, db);
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end('<script>window.location.href="/?tab=settings&oauth=ok";</script>Token tersimpan! Mengalihkan kembali...');
