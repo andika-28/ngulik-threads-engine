@@ -21,8 +21,16 @@ const state = {
   trendsLoading: false,
   inlinePreviews: {}, // key -> { loading, engine, variations, idx, main_text, reply_text, error }
   selfTestResult: null,
+  discoveryStatus: null,
+  discoveryChecking: false,
+  radarLoading: false,
+  lastRadarResult: null,
+  patternSource: null,
+  patternData: null,
+  patternLoading: false,
+  patternError: '',
   editingSecret: { gemini: false, openai: false, threads_secret: false, threads_token: false },
-  swipeFilters: { pillar: 'all', hook_type: 'all', q: '', starred: false },
+  swipeFilters: { pillar: 'all', hook_type: 'all', source_type: 'all', q: '', starred: false },
   queueTrack: 'all',
   queueStatus: 'all',
   analyticsTrack: 'all',
@@ -543,18 +551,143 @@ function renderOverview() {
 }
 
 // --- TAB: 1. CARI IDE & CONTEKAN ---
+function swipeSourceLabel(s) {
+  if (s.source_type === 'keyword_api') return 'API Keyword';
+  if (s.source_type === 'profile_api') return 'API Profil';
+  if (s.source_type === 'bulk_import') return 'Impor';
+  if (s.source_type === 'own_winner') return 'Pemenang Akun';
+  if (s.is_builtin || s.source_type === 'builtin') return 'Bawaan';
+  return 'Manual';
+}
+
+function isApiSwipe(s) {
+  return s.source_type === 'keyword_api' || s.source_type === 'profile_api';
+}
+
+async function fetchPatternSummary(source) {
+  state.patternSource = source;
+  state.patternLoading = true;
+  state.patternError = '';
+  try {
+    const res = await api(`/api/swipes/patterns?source=${encodeURIComponent(source)}`);
+    state.patternData = res.patterns || null;
+  } catch (err) {
+    state.patternError = err.message;
+    state.patternData = null;
+  } finally {
+    state.patternLoading = false;
+    if (state.tab === 'ideas') renderIdeas();
+  }
+}
+
+function renderPatternSummaryHtml(p, source) {
+  if (state.patternLoading) {
+    return '<div class="small-muted" style="padding:10px 0;">Membaca pola postingan...</div>';
+  }
+  if (state.patternError) {
+    return `<div class="banner banner-rose" style="margin:8px 0 0;">${esc(state.patternError)}</div>`;
+  }
+  if (!p || !p.totalPosts) {
+    if (source === 'api') {
+      return '<div class="small-muted" style="padding:10px 0;">Belum ada postingan dari API Threads. Klik <strong>Cek Izin API</strong> lalu <strong>Ambil Pola dari API Threads</strong> di atas. Sambil menunggu izin Meta aktif, kamu bisa lihat tab <strong>Akun Sendiri</strong> atau <strong>Semua Referensi</strong>.</div>';
+    }
+    return '<div class="small-muted" style="padding:10px 0;">Belum ada postingan pada kategori ini untuk dibaca polanya.</div>';
+  }
+  return `
+    <div class="banner banner-emerald" style="margin:8px 0 10px;"><span>${esc(p.takeaway)}</span></div>
+    <div class="pattern-kpi-grid">
+      <div class="pattern-kpi"><div class="pattern-kpi-label">Total Post</div><div class="pattern-kpi-val">${fmtNum(p.totalPosts)}</div></div>
+      <div class="pattern-kpi"><div class="pattern-kpi-label">Rata-rata Huruf</div><div class="pattern-kpi-val">${fmtNum(p.avgChars)}</div></div>
+      <div class="pattern-kpi"><div class="pattern-kpi-label">Rata-rata Baris</div><div class="pattern-kpi-val">${esc(p.avgLines)}</div></div>
+      <div class="pattern-kpi"><div class="pattern-kpi-label">Pakai Tanya (?)</div><div class="pattern-kpi-val">${p.questionRate}%</div></div>
+      <div class="pattern-kpi"><div class="pattern-kpi-label">Format Daftar</div><div class="pattern-kpi-val">${p.listRate}%</div></div>
+    </div>
+    <div class="grid-2" style="gap:12px;">
+      <div>
+        <div class="small-muted" style="font-weight:700;margin-bottom:6px;">Hook Teratas</div>
+        <div class="stack" style="gap:5px;">
+          ${(p.topHooks || []).map((h) => `
+            <div class="space-between" style="font-size:12.5px;">
+              <span>${esc(h.label)}</span>
+              <span class="badge badge-cyan">${h.count} post (${h.pct}%)</span>
+            </div>
+          `).join('') || '<span class="small-muted">—</span>'}
+        </div>
+      </div>
+      <div>
+        <div class="small-muted" style="font-weight:700;margin-bottom:6px;">Kata Kunci Paling Sering</div>
+        <div class="row" style="gap:6px;">
+          ${(p.topKeywords || []).map((k) => `<span class="kw-chip">${esc(k.word)} <b>${k.count}</b></span>`).join('') || '<span class="small-muted">—</span>'}
+        </div>
+      </div>
+    </div>
+    ${p.sampleOpeners?.length ? `
+      <details style="margin-top:10px;">
+        <summary class="small-muted" style="cursor:pointer;font-weight:600;">Lihat ${p.sampleOpeners.length} contoh kalimat pembuka</summary>
+        <ul style="margin:6px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted);">
+          ${p.sampleOpeners.map((op) => `<li style="margin-bottom:4px;">"${esc(op)}"</li>`).join('')}
+        </ul>
+      </details>
+    ` : ''}
+  `;
+}
+
+function renderDiscoveryBannerHtml(ds) {
+  if (!ds) return '';
+  const kwOk = Boolean(ds.keyword_search?.ok);
+  const pfOk = Boolean(ds.profile_discovery?.ok);
+  const needPerm = !kwOk || !pfOk;
+  const code10 = [ds.keyword_search?.code, ds.profile_discovery?.code].some((c) => Number(c) === 10 || Number(c) === 403);
+  return `
+    <div style="margin:10px 0 12px;">
+      <div class="row" style="gap:8px;margin-bottom:${needPerm ? '8px' : '0'};">
+        <span class="badge ${kwOk ? 'badge-emerald' : 'badge-rose'}">threads_keyword_search: ${kwOk ? 'AKTIF ✓' : `BELUM DIIZINKAN${ds.keyword_search?.code ? ` (code ${ds.keyword_search.code})` : ''}`}</span>
+        <span class="badge ${pfOk ? 'badge-emerald' : 'badge-rose'}">threads_profile_discovery: ${pfOk ? 'AKTIF ✓' : `BELUM DIIZINKAN${ds.profile_discovery?.code ? ` (code ${ds.profile_discovery.code})` : ''}`}</span>
+      </div>
+      ${needPerm ? `
+        <div class="banner banner-rose" style="margin-bottom:0;flex-direction:column;align-items:flex-start;gap:6px;">
+          <div><strong>Izin baca postingan publik Threads belum aktif pada token saat ini.</strong> ${code10 ? 'Meta mengembalikan code 10 / HTTP 403 (akses belum diizinkan).' : ''}</div>
+          <div class="small-muted" style="color:var(--text);">
+            <strong>Cara mengaktifkan (resmi Meta):</strong>
+            1) Buka <code>developers.facebook.com</code> → App kamu → <strong>Use Cases → Threads API → Permissions</strong>.
+            2) Tambahkan izin <code>threads_keyword_search</code> dan <code>threads_profile_discovery</code> (untuk akun publik luas perlu App Review Meta).
+            3) Generate ulang Long-Lived Token lalu simpan di menu <strong>API &amp; Panduan Setup</strong>.
+          </div>
+          ${!kwOk && ds.keyword_search?.error ? `<div class="small-muted">Detail keyword: ${esc(ds.keyword_search.error)}</div>` : ''}
+          ${!pfOk && ds.profile_discovery?.error ? `<div class="small-muted">Detail profil: ${esc(ds.profile_discovery.error)}</div>` : ''}
+        </div>
+      ` : '<div class="banner banner-emerald" style="margin-bottom:0;">Kedua izin API resmi Meta sudah aktif! Kamu siap memindai pola postingan publik.</div>'}
+    </div>
+  `;
+}
+
 function renderIdeas() {
   const el = document.getElementById('tab-ideas');
   const track = state.ideasTrack;
   const isAff = track === 'affiliate';
   const f = state.swipeFilters;
+  const sCfg = state.bootstrap?.settings || {};
   const orgCount = state.swipes.filter((s) => (s.content_track || 'organic') === 'organic').length;
   const affCount = state.swipes.filter((s) => s.content_track === 'affiliate').length;
+  const apiCount = state.swipes.filter(isApiSwipe).length;
+  const ownCount = state.bootstrap?.counts?.my_posts ?? 0;
+
+  if (!state.patternSource) {
+    state.patternSource = apiCount > 0 ? 'api' : 'own';
+  }
+  if (!state.patternData && !state.patternLoading && !state.patternError) {
+    fetchPatternSummary(state.patternSource);
+  }
 
   const trackItems = state.swipes.filter((s) => (s.content_track || 'organic') === track);
   const filtered = trackItems.filter((s) => {
     if (f.pillar !== 'all' && s.pillar !== f.pillar) return false;
     if (f.hook_type !== 'all' && s.hook_type !== f.hook_type) return false;
+    if (f.source_type && f.source_type !== 'all') {
+      if (f.source_type === 'api' && !isApiSwipe(s)) return false;
+      else if (f.source_type === 'builtin' && !(s.is_builtin || s.source_type === 'builtin')) return false;
+      else if (f.source_type !== 'api' && f.source_type !== 'builtin' && s.source_type !== f.source_type) return false;
+    }
     if (f.starred && !s.is_starred) return false;
     if (f.q && !(`${s.text} ${s.author_handle} ${s.topic_tag}`.toLowerCase().includes(f.q.toLowerCase()))) return false;
     return true;
@@ -562,6 +695,7 @@ function renderIdeas() {
 
   const pillars = state.bootstrap?.labels?.pillars || {};
   const hooks = state.bootstrap?.labels?.hooks || {};
+  const radResult = state.lastRadarResult;
 
   el.innerHTML = `
     <div class="card" style="margin-bottom:16px;">
@@ -573,11 +707,11 @@ function renderIdeas() {
         <div class="row">
           <button class="btn btn-sm ${isAff ? 'btn-amber' : 'btn-primary'}" id="sw-btn-add" type="button">+ Tempel Post / URL</button>
           <button class="btn btn-sm btn-secondary" id="sw-btn-bulk" type="button">Impor Banyak (CSV/Teks)</button>
-          <button class="btn btn-sm btn-secondary" id="sw-btn-radar" type="button">Radar API</button>
+          <button class="btn btn-sm btn-secondary" id="sw-btn-radar" type="button">↓ Radar Pola API</button>
         </div>
       </div>
 
-      <div class="form-grid-3">
+      <div class="form-grid-4">
         <div class="field" style="margin:0;"><label>Cari kata / akun</label><input type="text" id="sw-q" placeholder="solder, IEM, santri..." value="${esc(f.q)}" /></div>
         <div class="field" style="margin:0;">
           <label>Topik / Pilar</label>
@@ -587,7 +721,84 @@ function renderIdeas() {
           <label>Jenis Hook</label>
           <select id="sw-hook"><option value="all">Semua Hook</option>${Object.entries(hooks).map(([k, v]) => `<option value="${esc(k)}" ${f.hook_type === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>
         </div>
+        <div class="field" style="margin:0;">
+          <label>Sumber</label>
+          <select id="sw-source">
+            <option value="all" ${f.source_type === 'all' ? 'selected' : ''}>Semua Sumber</option>
+            <option value="api" ${f.source_type === 'api' ? 'selected' : ''}>Dari API Threads (${apiCount})</option>
+            <option value="builtin" ${f.source_type === 'builtin' ? 'selected' : ''}>Blueprint Bawaan</option>
+            <option value="manual" ${f.source_type === 'manual' ? 'selected' : ''}>Manual / Tempel</option>
+            <option value="bulk_import" ${f.source_type === 'bulk_import' ? 'selected' : ''}>Impor Banyak</option>
+            <option value="own_winner" ${f.source_type === 'own_winner' ? 'selected' : ''}>Pemenang Akun</option>
+          </select>
+        </div>
       </div>
+    </div>
+
+    <div class="card radar-panel" id="radar-panel" style="margin-bottom:16px;">
+      <div class="space-between" style="margin-bottom:8px;">
+        <div class="row" style="gap:8px;">
+          <h2 style="margin:0;font-size:15.5px;">Radar Pola API Threads (Resmi Meta)</h2>
+          <span class="badge ${apiCount > 0 ? 'badge-emerald' : 'badge-muted'}">${apiCount} post dari API</span>
+        </div>
+        <div class="row" style="gap:8px;">
+          <button class="btn btn-sm btn-secondary" id="rad-check-perm" type="button" ${state.discoveryChecking ? 'disabled' : ''}>${state.discoveryChecking ? 'Mengecek...' : 'Cek Izin API'}</button>
+          <button class="btn btn-sm btn-primary" id="rad-run-now" type="button" ${state.radarLoading ? 'disabled' : ''}>${state.radarLoading ? 'Memindai...' : '↻ Ambil Pola dari API Threads'}</button>
+        </div>
+      </div>
+      <div class="small-muted" style="margin-bottom:10px;">
+        Baca pola postingan publik lewat API resmi Meta (<code>keyword_search</code> &amp; <code>profile_lookup</code>) — aman tanpa scraping ilegal. Pengaturan keyword &amp; akun tersimpan otomatis saat dipindai.
+      </div>
+
+      ${renderDiscoveryBannerHtml(state.discoveryStatus)}
+
+      <div class="form-grid-4" style="margin-bottom:10px;">
+        <div class="field" style="margin:0;">
+          <label>Kata Kunci (pisah koma)</label>
+          <input type="text" id="rad-kw" value="${esc((sCfg.radar_keywords || []).join(', '))}" placeholder="ngoding guru, solder pemula" />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Urutan Pencarian</label>
+          <select id="rad-sort">
+            <option value="TOP">TOP (Paling Ramai)</option>
+            <option value="RECENT">RECENT (Terbaru)</option>
+          </select>
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Limit per Kata/Akun</label>
+          <input type="number" id="rad-limit" min="5" max="50" value="15" />
+        </div>
+        <div class="field" style="margin:0;">
+          <label>Akun Publik (tanpa @)</label>
+          <input type="text" id="rad-users" value="${esc((sCfg.radar_usernames || []).join(', '))}" placeholder="meta, threads" />
+        </div>
+      </div>
+
+      <div class="row" style="margin-bottom:10px;justify-content:space-between;">
+        <label class="row" style="gap:7px;font-size:12.5px;color:var(--muted);cursor:pointer;">
+          <input type="checkbox" id="rad-auto" ${sCfg.radar_auto_enabled ? 'checked' : ''} style="width:auto;" />
+          <span>Aktifkan Auto-Radar berkala (setiap ${esc(sCfg.radar_interval_minutes || 180)} menit)</span>
+        </label>
+        <span class="small-muted">Tip: kalau izin belum aktif, kamu tetap bisa tempel post manual lewat <strong>+ Tempel Post / URL</strong>.</span>
+      </div>
+
+      ${radResult ? `
+        <div class="banner ${radResult.errors?.length && !radResult.inserted ? 'banner-amber' : 'banner-emerald'}" style="margin-bottom:10px;flex-direction:column;align-items:flex-start;gap:4px;">
+          <div><strong>Hasil Radar:</strong> ${radResult.inserted || 0} post baru disimpan dari ${radResult.scanned || 0} hasil dipindai.</div>
+          ${radResult.errors?.length ? `<div class="small-muted" style="color:var(--text);">${radResult.errors.slice(0, 3).map((e) => esc(e)).join(' · ')}</div>` : ''}
+        </div>
+      ` : ''}
+
+      <hr class="divider" style="margin:12px 0;" />
+      <div class="space-between" style="margin-bottom:6px;">
+        <strong style="font-size:13.5px;">Ringkasan Pola Postingan</strong>
+        <div class="seg-tabs">
+          <button class="seg-tab ${state.patternSource === 'api' ? 'active' : ''}" data-pat-src="api" type="button">Dari API Threads (${apiCount})</button>
+          <button class="seg-tab ${state.patternSource === 'own' ? 'active' : ''}" data-pat-src="own" type="button">Akun Sendiri (${ownCount})</button>
+          <button class="seg-tab ${state.patternSource === 'all' ? 'active' : ''}" data-pat-src="all" type="button">Semua Referensi (${state.swipes.length})</button>
+        </div>
+      </div>
+      ${renderPatternSummaryHtml(state.patternData, state.patternSource)}
     </div>
 
     ${filtered.length ? `
@@ -604,7 +815,7 @@ function renderIdeas() {
             </div>
             <p class="swipe-text">${esc(s.text)}</p>
             <div class="space-between" style="margin-top:auto;">
-              <span class="swipe-meta">${esc(s.author_handle || '—')}${s.is_builtin ? ' · Bawaan' : ''}</span>
+              <span class="swipe-meta">${esc(s.author_handle || '—')} · ${esc(swipeSourceLabel(s))}</span>
               <div class="row" style="gap:6px;">
                 <button class="btn btn-sm ${isAff ? 'btn-amber' : 'btn-primary'}" data-atm-id="${esc(s.id)}" type="button">→ Tulis di Studio</button>
                 <button class="btn-ghost-sm" data-move-track="${esc(s.id)}" type="button" title="Pindah kategori">⇄ ${isAff ? 'Organik' : 'Affiliate'}</button>
@@ -621,6 +832,61 @@ function renderIdeas() {
   el.querySelector('#sw-q').addEventListener('change', (e) => { state.swipeFilters.q = e.target.value; renderIdeas(); });
   el.querySelector('#sw-pillar').addEventListener('change', (e) => { state.swipeFilters.pillar = e.target.value; renderIdeas(); });
   el.querySelector('#sw-hook').addEventListener('change', (e) => { state.swipeFilters.hook_type = e.target.value; renderIdeas(); });
+  el.querySelector('#sw-source').addEventListener('change', (e) => { state.swipeFilters.source_type = e.target.value; renderIdeas(); });
+
+  el.querySelector('#rad-check-perm').addEventListener('click', async () => {
+    state.discoveryChecking = true;
+    renderIdeas();
+    try {
+      state.discoveryStatus = await api('/api/swipes/discovery-status');
+      const okBoth = state.discoveryStatus.keyword_search?.ok && state.discoveryStatus.profile_discovery?.ok;
+      toast(okBoth ? 'Kedua izin API Threads aktif!' : 'Sebagian/semua izin API Threads belum aktif.', okBoth ? 'success' : 'warn');
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      state.discoveryChecking = false;
+      renderIdeas();
+    }
+  });
+  el.querySelector('#rad-auto').addEventListener('change', async (e) => {
+    try {
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ radar_auto_enabled: e.target.checked }) });
+      if (state.bootstrap?.settings) state.bootstrap.settings.radar_auto_enabled = e.target.checked;
+      toast(`Auto-Radar ${e.target.checked ? 'diaktifkan' : 'dimatikan'}.`);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+  el.querySelector('#rad-run-now').addEventListener('click', async () => {
+    const keywords = el.querySelector('#rad-kw').value.split(',').map((x) => x.trim()).filter(Boolean);
+    const usernames = el.querySelector('#rad-users').value.split(',').map((x) => x.trim().replace(/^@+/, '')).filter(Boolean);
+    const search_type = el.querySelector('#rad-sort').value;
+    const limit = Math.min(Math.max(Number(el.querySelector('#rad-limit').value) || 15, 5), 50);
+    const radar_auto_enabled = el.querySelector('#rad-auto').checked;
+    state.radarLoading = true;
+    renderIdeas();
+    try {
+      const res = await api('/api/swipes/radar', {
+        method: 'POST',
+        body: JSON.stringify({ keywords, usernames, search_type, limit, radar_auto_enabled, save_defaults: true }),
+      });
+      state.lastRadarResult = res;
+      if (res.inserted > 0) {
+        state.patternSource = 'api';
+        state.patternData = res.patterns || null;
+      }
+      toast(`Radar selesai: ${res.inserted || 0} post baru dari ${res.scanned || 0} hasil.`, res.errors?.length ? 'warn' : 'success');
+      await loadAllData();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      state.radarLoading = false;
+      renderIdeas();
+    }
+  });
+  el.querySelectorAll('[data-pat-src]').forEach((b) => {
+    b.addEventListener('click', () => { fetchPatternSummary(b.dataset.patSrc); });
+  });
 
   el.querySelectorAll('[data-atm-id]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -645,13 +911,18 @@ function renderIdeas() {
   el.querySelectorAll('[data-del-swipe]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       await api(`/api/swipes/${btn.dataset.delSwipe}`, { method: 'DELETE' });
+      state.patternData = null;
       toast('Referensi dihapus.');
       await loadAllData();
     });
   });
   el.querySelector('#sw-btn-add').addEventListener('click', () => openAddSwipeModal(track));
   el.querySelector('#sw-btn-bulk').addEventListener('click', openBulkSwipeModal);
-  el.querySelector('#sw-btn-radar').addEventListener('click', openRadarModal);
+  el.querySelector('#sw-btn-radar').addEventListener('click', () => {
+    const panel = el.querySelector('#radar-panel');
+    panel?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.querySelector('#rad-kw')?.focus({ preventScroll: true });
+  });
 }
 
 function openAddSwipeModal(defaultTrack = 'organic') {
@@ -1199,7 +1470,9 @@ function renderSchedule() {
 }
 
 function renderQueueBody(container, dry) {
+  const autoDel = state.bootstrap?.settings?.auto_delete_published !== false;
   const dryRunCount = state.drafts.filter((d) => d.status === 'published' && d.is_dry_run).length;
+  const livePubCount = state.drafts.filter((d) => d.status === 'published' && !d.is_dry_run).length;
   const trackPool = state.drafts.filter((d) => state.queueTrack === 'all' || (d.content_track || 'organic') === state.queueTrack);
   const filtered = trackPool.filter((d) => state.queueStatus === 'all' || d.status === state.queueStatus);
 
@@ -1213,6 +1486,16 @@ function renderQueueBody(container, dry) {
         <button class="btn btn-sm btn-amber" id="q-restore-all" type="button">↺ Pulihkan Semua (${dryRunCount}) ke Jadwal</button>
       </div>
     ` : ''}
+
+    <div class="auto-del-bar">
+      <div class="row" style="gap:8px;">
+        <button class="btn btn-sm ${autoDel ? 'btn-primary' : 'btn-secondary'}" id="q-toggle-autodel" type="button">
+          ${autoDel ? '✓ Auto-Hapus Terpost: ON' : 'Auto-Hapus Terpost: OFF'}
+        </button>
+        ${livePubCount > 0 ? `<button class="btn btn-sm btn-danger" id="q-clear-published" type="button">🗑 Bersihkan Terpost (${livePubCount})</button>` : ''}
+      </div>
+      <span class="small-muted">Post yang sudah tayang otomatis dihapus dari antrean agar tidak menumpuk. Riwayat performa &amp; proteksi anti-duplikat 7 hari tetap aman di <strong>4. Data &amp; Performa</strong>.</span>
+    </div>
 
     <div class="row" style="margin-bottom:12px;">
       <button class="btn btn-sm ${state.queueTrack === 'all' ? 'btn-primary' : 'btn-secondary'}" data-qt="all" type="button">Semua (${state.drafts.length})</button>
@@ -1255,6 +1538,22 @@ function renderQueueBody(container, dry) {
     ` : '<div class="empty-state">Belum ada post di filter ini. Buat di menu <strong>2. Tulis Postingan</strong> atau tab <strong>Rencana 7 Hari</strong>.</div>'}
   `;
 
+  container.querySelector('#q-toggle-autodel')?.addEventListener('click', async () => {
+    try {
+      const next = !autoDel;
+      await api('/api/settings', { method: 'PUT', body: JSON.stringify({ auto_delete_published: next }) });
+      if (state.bootstrap?.settings) state.bootstrap.settings.auto_delete_published = next;
+      toast(`Auto-Hapus Terpost ${next ? 'diaktifkan' : 'dimatikan'}.`);
+      renderSchedule();
+    } catch (err) { toast(err.message, 'error'); }
+  });
+  container.querySelector('#q-clear-published')?.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/drafts/clear-published', { method: 'POST', body: JSON.stringify({}) });
+      toast(`${r.deleted} post terbit dibersihkan dari antrean (data performa tetap aman).`);
+      await loadAllData();
+    } catch (err) { toast(err.message, 'error'); }
+  });
   container.querySelector('#q-restore-all')?.addEventListener('click', async () => {
     try {
       const r = await api('/api/drafts/restore-dry-run', { method: 'POST', body: JSON.stringify({ reassign_slots: true }) });
@@ -1275,7 +1574,9 @@ function renderQueueBody(container, dry) {
     b.addEventListener('click', async () => {
       try {
         const res = await api(`/api/drafts/${b.dataset.pubId}/publish`, { method: 'POST', body: JSON.stringify({}) });
-        toast(res.result.dryRun ? 'Uji Dry-Run selesai (belum tayang ke akun asli).' : 'Berhasil tayang LIVE di Threads!');
+        toast(res.result.dryRun
+          ? 'Uji Dry-Run selesai (belum tayang ke akun asli).'
+          : (res.result.autoDeleted ? 'Berhasil tayang LIVE & otomatis dihapus dari antrean!' : 'Berhasil tayang LIVE di Threads!'));
         await loadAllData();
       } catch (err) { toast(err.message, 'error'); }
     });

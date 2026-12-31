@@ -180,6 +180,17 @@ function migrate(db) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS published_history (
+      id TEXT PRIMARY KEY,
+      text_hash TEXT NOT NULL,
+      threads_id TEXT DEFAULT '',
+      is_dry_run INTEGER DEFAULT 0,
+      published_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pub_hist_date ON published_history(is_dry_run, published_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_pub_hist_hash ON published_history(text_hash, published_at DESC);
+
     CREATE INDEX IF NOT EXISTS idx_swipe_pillar ON swipe_posts(pillar);
     CREATE INDEX IF NOT EXISTS idx_swipe_hook ON swipe_posts(hook_type);
     CREATE INDEX IF NOT EXISTS idx_draft_status_sched ON draft_posts(status, scheduled_at);
@@ -319,8 +330,12 @@ export function listSwipePosts(filters = {}, db = getDb()) {
     params.push(filters.hook_type);
   }
   if (filters.source_type && filters.source_type !== 'all') {
-    where.push('source_type = ?');
-    params.push(filters.source_type);
+    if (filters.source_type === 'api') {
+      where.push("source_type IN ('keyword_api', 'profile_api')");
+    } else {
+      where.push('source_type = ?');
+      params.push(filters.source_type);
+    }
   }
   if (filters.starred === '1' || filters.starred === true) {
     where.push('is_starred = 1');

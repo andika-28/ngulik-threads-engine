@@ -86,6 +86,7 @@ export const DEFAULT_SETTINGS = {
   automation_min_cooldown_minutes: Number(process.env.AUTOMATION_MIN_COOLDOWN_MINUTES || 45),
   automation_max_posts_per_day: Number(process.env.AUTOMATION_MAX_POSTS_PER_DAY || 5),
   automation_auto_reply_delay_sec: 4,
+  auto_delete_published: true,
   radar_keywords: ['ngoding guru', 'setup meja kerja', 'solder pemula', 'rekomendasi IEM', 'mic murah konten', 'edit video HP'],
   radar_usernames: [],
   radar_auto_enabled: false,

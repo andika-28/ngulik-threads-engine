@@ -1,5 +1,5 @@
 import { analyzeSwipePost, calculateMetrics, charStats, detectContentTrack, detectHookType, detectPillar, deterministicId, extractUrls } from './analyzer.js';
-import { getDb, getSettings, logEvent, saveSettings, serializeDraftRow, textFingerprint } from './db.js';
+import { getDb, getSettings, logEvent, newId, saveSettings, serializeDraftRow, textFingerprint } from './db.js';
 import { ThreadsApiClient } from './threadsClient.js';
 import { nowWibParts } from './config.js';
 
@@ -236,13 +236,19 @@ export async function publishDraftNow(draftId, db = getDb(), { forceDryRun = nul
   const dryRun = forceDryRun !== null ? Boolean(forceDryRun) : Boolean(settings.automation_dry_run);
   const nowIso = new Date().toISOString();
 
-  // Safety guardrail: duplicate published text check
+  // Safety guardrail: duplicate published text check (draft_posts + archived published_history)
   const todayWib = nowWibParts().date;
+  const sevenDaysAgo = new Date(Date.now() - 7 * 86400_000).toISOString();
+  const textHash = textFingerprint(draft.main_text);
   const recentSame = db.prepare(`
     SELECT id FROM draft_posts
-    WHERE status = 'published' AND id != ? AND main_text = ? AND published_at >= ?
-  `).get(draft.id, draft.main_text, new Date(Date.now() - 7 * 86400_000).toISOString());
-  if (recentSame && !dryRun) {
+    WHERE status = 'published' AND is_dry_run = 0 AND id != ? AND main_text = ? AND published_at >= ?
+  `).get(draft.id, draft.main_text, sevenDaysAgo);
+  const recentArchived = db.prepare(`
+    SELECT id FROM published_history
+    WHERE is_dry_run = 0 AND text_hash = ? AND published_at >= ?
+  `).get(textHash, sevenDaysAgo);
+  if ((recentSame || recentArchived) && !dryRun) {
     throw new Error('Konten identik sudah pernah diposting dalam 7 hari terakhir (proteksi anti-spam).');
   }
 
@@ -318,22 +324,35 @@ export async function publishDraftNow(draftId, db = getDb(), { forceDryRun = nul
       db.prepare('UPDATE gear_items SET times_promoted = times_promoted + 1 WHERE id = ?').run(draft.gear_id);
     }
 
+    // Archive hash & timestamp so daily cap, cooldown, and 7-day anti-duplicate keep working
+    // even after auto-deleting the published row from draft_posts!
+    db.prepare(`
+      INSERT OR IGNORE INTO published_history (id, text_hash, threads_id, is_dry_run, published_at)
+      VALUES (?, ?, ?, 0, ?)
+    `).run(newId('ph'), textHash, result.root.id, nowIso);
+
+    const autoDeleted = Boolean(settings.auto_delete_published) && !partialErr;
+    if (autoDeleted) {
+      db.prepare('DELETE FROM draft_posts WHERE id = ?').run(draft.id);
+    }
+
     logEvent(
       'publish_live',
       partialErr
         ? `[LIVE PARSIAL] Post utama terbit, namun ${partialErr}`
-        : `[LIVE] Terbit di Threads: "${draft.main_text.slice(0, 55)}..." + ${replyIds.length} balasan.`,
+        : `[LIVE] Terbit di Threads${autoDeleted ? ' & otomatis dihapus dari antrean' : ''}: "${draft.main_text.slice(0, 55)}..." + ${replyIds.length} balasan.`,
       partialErr ? 'warn' : 'success',
       {
         draftId: draft.id,
         threadsId: result.root.id,
         permalink: result.root.permalink || '',
         replyErrors: result.replyErrors || [],
+        autoDeleted,
       },
       db,
     );
 
-    return { dryRun: false, id: result.root.id, replies: replyIds, replyErrors: result.replyErrors || [], permalink: result.root.permalink || '' };
+    return { dryRun: false, id: result.root.id, replies: replyIds, replyErrors: result.replyErrors || [], permalink: result.root.permalink || '', autoDeleted };
   } catch (err) {
     if (!rootSaved) {
       db.prepare(`
@@ -402,22 +421,31 @@ export class AutomationWorker {
     const maxPerDay = Math.max(Number(settings.automation_max_posts_per_day || 5), 1);
     const minCooldownMs = Math.max(Number(settings.automation_min_cooldown_minutes || 45), 1) * 60_000;
 
-    // Count posts published today (live or dry-run matching current mode)
-    const todayStartIso = `${todayWib}T00:00:00+07:00`;
-    const pubToday = this.db.prepare(`
+    // Count posts published today across both published_history (auto-deleted) and remaining draft_posts
+    const todayStartIso = new Date(`${todayWib}T00:00:00+07:00`).toISOString();
+    const isDryInt = settings.automation_dry_run ? 1 : 0;
+    const histToday = this.db.prepare(`
+      SELECT COUNT(*) as c FROM published_history WHERE is_dry_run = ? AND published_at >= ?
+    `).get(isDryInt, todayStartIso).c;
+    const draftToday = this.db.prepare(`
       SELECT COUNT(*) as c FROM draft_posts
       WHERE status = 'published' AND is_dry_run = ? AND published_at >= ?
-    `).get(settings.automation_dry_run ? 1 : 0, new Date(todayStartIso).toISOString()).c;
+        AND (published_threads_id = '' OR published_threads_id NOT IN (SELECT threads_id FROM published_history WHERE threads_id != ''))
+    `).get(isDryInt, todayStartIso).c;
+    const pubToday = histToday + draftToday;
 
     if (pubToday >= maxPerDay) {
       return { processed: 0, skipped: `daily_cap_reached (${pubToday}/${maxPerDay})` };
     }
 
-    const lastPub = this.db.prepare(`
-      SELECT published_at FROM draft_posts
-      WHERE status = 'published' AND is_dry_run = ?
-      ORDER BY published_at DESC LIMIT 1
-    `).get(settings.automation_dry_run ? 1 : 0);
+    const lastHist = this.db.prepare(`
+      SELECT published_at FROM published_history WHERE is_dry_run = ? ORDER BY published_at DESC LIMIT 1
+    `).get(isDryInt);
+    const lastDraft = this.db.prepare(`
+      SELECT published_at FROM draft_posts WHERE status = 'published' AND is_dry_run = ? ORDER BY published_at DESC LIMIT 1
+    `).get(isDryInt);
+    const lastCandidates = [lastHist?.published_at, lastDraft?.published_at].filter(Boolean).sort();
+    const lastPub = lastCandidates.length ? { published_at: lastCandidates[lastCandidates.length - 1] } : null;
 
     if (lastPub?.published_at && !ignoreEnabledFlag) {
       const elapsed = nowMs - new Date(lastPub.published_at).getTime();

@@ -737,6 +737,96 @@ export function computeAnalyticsSummary(myPosts = [], snapshots = [], swipePosts
   };
 }
 
+export function summarizePostPatterns(posts = []) {
+  const list = Array.isArray(posts) ? posts.filter((p) => String(p.text || '').trim().length > 0) : [];
+  if (!list.length) {
+    return {
+      totalPosts: 0,
+      avgChars: 0,
+      avgLines: 0,
+      questionRate: 0,
+      listRate: 0,
+      linkRate: 0,
+      topHooks: [],
+      topPillars: [],
+      topKeywords: [],
+      sampleOpeners: [],
+      takeaway: 'Belum ada postingan pada kategori ini untuk dibaca polanya.',
+    };
+  }
+
+  let charSum = 0;
+  let lineSum = 0;
+  let qCount = 0;
+  let listCount = 0;
+  let linkCount = 0;
+  const hookCounts = new Map();
+  const pillarCounts = new Map();
+  const wordCounts = new Map();
+  const openers = [];
+
+  for (const p of list) {
+    const text = String(p.text || '').trim();
+    const cs = charStats(text);
+    charSum += cs.codePoints;
+    lineSum += cs.nonEmptyLines;
+    if (text.includes('?')) qCount++;
+    if (/(\n\s*(\d+[.)]|[-•✓✅❌]))/.test(text)) listCount++;
+    if (cs.urlCount > 0) linkCount++;
+
+    const hk = p.hook_type || detectHookType(text);
+    hookCounts.set(hk, (hookCounts.get(hk) || 0) + 1);
+    const pl = p.pillar || detectPillar(text);
+    pillarCounts.set(pl, (pillarCounts.get(pl) || 0) + 1);
+
+    for (const w of tokenizeWords(text)) {
+      wordCounts.set(w, (wordCounts.get(w) || 0) + 1);
+    }
+
+    const first = (text.split(/\r?\n/).find((l) => l.trim()) || '').trim();
+    if (first && openers.length < 5) {
+      openers.push(first.length > 90 ? `${first.slice(0, 87)}…` : first);
+    }
+  }
+
+  const n = list.length;
+  const topHooks = [...hookCounts.entries()]
+    .map(([key, count]) => ({ key, label: HOOK_LABELS[key] || key, count, pct: Math.round((count / n) * 100) }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+  const topPillars = [...pillarCounts.entries()]
+    .map(([key, count]) => ({ key, label: PILLAR_LABELS[key] || key, count, pct: Math.round((count / n) * 100) }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+  const topKeywords = [...wordCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([word, count]) => ({ word, count }));
+
+  const avgChars = Math.round(charSum / n);
+  const avgLines = Number((lineSum / n).toFixed(1));
+  const questionRate = Math.round((qCount / n) * 100);
+  const listRate = Math.round((listCount / n) * 100);
+  const linkRate = Math.round((linkCount / n) * 100);
+
+  const mainHook = topHooks[0]?.label || 'Cerita Singkat';
+  const takeaway = `Pola dominan dari ${n} post: Hook "${mainHook}" (${topHooks[0]?.pct || 0}%), panjang rata-rata ~${avgChars} karakter (${avgLines} baris), ${questionRate}% memakai pertanyaan pemantik komen, dan ${listRate}% berbentuk daftar.`;
+
+  return {
+    totalPosts: n,
+    avgChars,
+    avgLines,
+    questionRate,
+    listRate,
+    linkRate,
+    topHooks,
+    topPillars,
+    topKeywords,
+    sampleOpeners: openers,
+    takeaway,
+  };
+}
+
 export function deterministicId(prefix, seed) {
   return `${prefix}_${crypto.createHash('sha1').update(String(seed)).digest('hex').slice(0, 12)}`;
 }

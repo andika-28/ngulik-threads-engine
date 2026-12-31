@@ -10,6 +10,7 @@ import {
   detectPillar,
   parseBulkSwipeInput,
   scorePost,
+  summarizePostPatterns,
   utf8ByteLength,
   validateTopicTag,
 } from '../src/analyzer.js';
@@ -457,5 +458,120 @@ test('trends & calendar: detects Gregorian & Hijri upcoming moments with viral s
     assert.ok(m.seo.topic_tag.length > 0 && !m.seo.topic_tag.includes('&') && !m.seo.topic_tag.includes('.'));
     assert.ok(m.seo.primary_keyword.length > 0);
     assert.ok(Array.isArray(m.seo.secondary_keywords) && m.seo.secondary_keywords.length >= 2);
+  }
+});
+
+test('patterns & queue cleanup: summarizePostPatterns, auto_delete_published default, clear-published & duplicate guard', async () => {
+  const emptyPat = summarizePostPatterns([]);
+  assert.equal(emptyPat.totalPosts, 0);
+
+  const pat = summarizePostPatterns([
+    { text: 'Siang ngajar santri, malam nyolder kabel IEM.\n1. Cek konektor\n2. Solder rapi\nKalian tim mana?', hook_type: 'kontras_identitas', pillar: 'pesantren_tech' },
+    { text: 'Jangan buru-buru beli mic mahal sebelum cek akustik ruang.\nAda yang masih pakai mic murah?', hook_type: 'larangan_tegas', pillar: 'nyolder_audio' },
+  ]);
+  assert.equal(pat.totalPosts, 2);
+  assert.equal(pat.questionRate, 100);
+  assert.equal(pat.listRate, 50);
+  assert.ok(pat.avgChars > 40);
+  assert.ok(pat.avgLines >= 2);
+  assert.ok(pat.topHooks.length === 2);
+  assert.ok(pat.topKeywords.length >= 3);
+  assert.ok(pat.sampleOpeners.length === 2);
+  assert.ok(pat.takeaway.includes('Pola dominan'));
+
+  const { db, cleanup } = makeTempDb();
+  const { server } = createAppServer({ db, startWorker: false });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const boot = await (await fetch(`${base}/api/bootstrap`)).json();
+    assert.equal(boot.settings.auto_delete_published, true);
+
+    // Seed one API-sourced swipe & verify source_type=api filter + patterns endpoint
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT INTO swipe_posts (
+        id, source_type, source_url, author_handle, topic_tag, pillar, content_track, text, replies_json,
+        views, likes, replies_count, reposts, quotes, shares, posted_at,
+        hook_type, structure_json, analysis_json, viral_score, fingerprint, is_builtin, is_starred, is_demo, created_at
+      ) VALUES ('swp_test_api', 'keyword_api', '', '@kreator_api', 'solder', 'nyolder_audio', 'organic',
+        'Tips solder pemula: panaskan dulu ujung besi 30 detik.\nPakai timah mana biasanya?', '[]',
+        0, 0, 0, 0, 0, 0, ?, 'tips_daftar', '[]', '{}', 78, 'fp_test_api', 0, 0, 0, ?)
+    `).run(nowIso, nowIso);
+
+    const apiSwipes = (await (await fetch(`${base}/api/swipes?source_type=api`)).json()).items;
+    assert.equal(apiSwipes.length, 1);
+    assert.equal(apiSwipes[0].id, 'swp_test_api');
+
+    const patApi = await (await fetch(`${base}/api/swipes/patterns?source=api`)).json();
+    assert.equal(patApi.patterns.totalPosts, 1);
+    assert.equal(patApi.patterns.questionRate, 100);
+
+    const patAll = await (await fetch(`${base}/api/swipes/patterns?source=all`)).json();
+    assert.ok(patAll.patterns.totalPosts >= 25);
+
+    const patOwn = await (await fetch(`${base}/api/swipes/patterns?source=own`)).json();
+    assert.equal(patOwn.patterns.totalPosts, 0);
+
+    // Create a draft via HTTP API, mark it published LIVE, & verify clear-published archives to published_history and removes from queue
+    const pubText = 'Siang ngajar, malam merapikan kabel audio meja kerja supaya fokus.';
+    const d1 = (await (await fetch(`${base}/api/drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content_track: 'organic', main_text: pubText, pillar: 'nyolder_audio' }),
+    })).json()).item;
+    db.prepare(`
+      UPDATE draft_posts
+      SET status = 'published', is_dry_run = 0, published_at = ?, published_threads_id = 'th_12345',
+          published_permalink = 'https://threads.net/@x/post/12345'
+      WHERE id = ?
+    `).run(nowIso, d1.id);
+
+    const clrRes = await (await fetch(`${base}/api/drafts/clear-published`, { method: 'POST' })).json();
+    assert.equal(clrRes.deleted, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) as c FROM draft_posts WHERE id = ?').get(d1.id).c, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) as c FROM published_history WHERE threads_id = 'th_12345'").get().c, 1);
+
+    // Second clear-published is idempotent (0 deleted, no duplicate archive row)
+    const clrRes2 = await (await fetch(`${base}/api/drafts/clear-published`, { method: 'POST' })).json();
+    assert.equal(clrRes2.deleted, 0);
+    assert.equal(db.prepare("SELECT COUNT(*) as c FROM published_history WHERE threads_id = 'th_12345'").get().c, 1);
+
+    // Verify duplicate live publish check blocks identical text archived in published_history
+    const d2 = (await (await fetch(`${base}/api/drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content_track: 'organic', main_text: pubText, pillar: 'nyolder_audio' }),
+    })).json()).item;
+    const dupRes = await fetch(`${base}/api/drafts/${d2.id}/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force_dry_run: false }),
+    });
+    assert.ok(dupRes.status >= 400);
+    const dupJson = await dupRes.json();
+    assert.ok(/7 hari terakhir/i.test(dupJson.error || ''));
+
+    // Verify auto_delete_published setting toggles cleanly via PUT /api/settings
+    const togOff = await (await fetch(`${base}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_delete_published: false }),
+    })).json();
+    assert.equal(togOff.settings.auto_delete_published, false);
+    const togOn = await (await fetch(`${base}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_delete_published: true }),
+    })).json();
+    assert.equal(togOn.settings.auto_delete_published, true);
+
+    // Verify discovery-status endpoint returns honest structured response without token
+    const ds = await (await fetch(`${base}/api/swipes/discovery-status`)).json();
+    assert.equal(ds.keyword_search.ok, false);
+    assert.equal(ds.profile_discovery.ok, false);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanup();
   }
 });

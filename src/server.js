@@ -52,6 +52,7 @@ import {
   extractUrls,
   parseBulkSwipeInput,
   scorePost,
+  summarizePostPatterns,
   validateTopicTag,
 } from './analyzer.js';
 import { generateAtmVariations, generateWeeklyPlan, quickRewrite, testAiProvider } from './remixer.js';
@@ -571,15 +572,41 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
         const meta = await fetchPublicThreadsMeta(body.url || '');
         return sendJson(res, 200, meta);
       }
+      if (pathname === '/api/swipes/discovery-status' && method === 'GET') {
+        const client = new ThreadsApiClient(getSettings(db));
+        const status = await client.checkDiscoveryPermissions();
+        return sendJson(res, 200, status);
+      }
+      if (pathname === '/api/swipes/patterns' && method === 'GET') {
+        const src = reqUrl.searchParams.get('source') || 'api';
+        let rows = [];
+        if (src === 'own') {
+          rows = listMyPosts({ limit: 200, includeDemo: false }, db);
+        } else if (src === 'api') {
+          rows = listSwipePosts({ source_type: 'api', limit: 200 }, db);
+        } else {
+          rows = listSwipePosts({ limit: 300 }, db);
+        }
+        return sendJson(res, 200, { source: src, patterns: summarizePostPatterns(rows) });
+      }
       if (pathname === '/api/swipes/radar' && method === 'POST') {
         const body = await readJsonBody(req);
+        if (body.save_defaults) {
+          const patch = {};
+          if (Array.isArray(body.keywords)) patch.radar_keywords = body.keywords;
+          if (Array.isArray(body.usernames)) patch.radar_usernames = body.usernames;
+          if (body.radar_auto_enabled !== undefined) patch.radar_auto_enabled = Boolean(body.radar_auto_enabled);
+          if (body.radar_interval_minutes !== undefined) patch.radar_interval_minutes = Math.max(Number(body.radar_interval_minutes) || 180, 30);
+          saveSettings(patch, db);
+        }
         const result = await runKeywordRadar(db, {
           keywords: body.keywords,
           usernames: body.usernames,
           searchType: body.search_type || 'TOP',
           limit: Number(body.limit || 15),
         });
-        return sendJson(res, 200, result);
+        const apiPosts = listSwipePosts({ source_type: 'api', limit: 200 }, db);
+        return sendJson(res, 200, { ...result, patterns: summarizePostPatterns(apiPosts) });
       }
       if (pathname.startsWith('/api/swipes/') && (method === 'PATCH' || method === 'DELETE')) {
         const id = pathname.split('/')[3];
@@ -833,6 +860,28 @@ export function createAppServer({ db = getDb(), startWorker = false } = {}) {
         }
         logEvent('restore_dry_run', `${restored} post simulasi (dry-run) dikembalikan ke antrean TERJADWAL.`, 'success', { restored, reassign: Boolean(body.reassign_slots) }, db);
         return sendJson(res, 200, { restored });
+      }
+      if (pathname === '/api/drafts/clear-published' && method === 'POST') {
+        const pubRows = db.prepare(`
+          SELECT id, main_text, published_threads_id, published_at, is_dry_run
+          FROM draft_posts
+          WHERE status = 'published' AND is_dry_run = 0
+        `).all();
+        const insHist = db.prepare(`
+          INSERT OR IGNORE INTO published_history (id, text_hash, threads_id, is_dry_run, published_at)
+          VALUES (?, ?, ?, 0, ?)
+        `);
+        const nowIso = new Date().toISOString();
+        const existingHist = new Set(
+          db.prepare("SELECT threads_id FROM published_history WHERE threads_id != ''").all().map((x) => x.threads_id),
+        );
+        for (const r of pubRows) {
+          if (r.published_threads_id && existingHist.has(r.published_threads_id)) continue;
+          insHist.run(newId('ph'), textFingerprint(r.main_text), r.published_threads_id || '', r.published_at || nowIso);
+        }
+        const deleted = db.prepare("DELETE FROM draft_posts WHERE status = 'published' AND is_dry_run = 0").run().changes;
+        logEvent('queue_cleaned', `${deleted} post yang sudah terbit dibersihkan dari antrean (data performa tetap aman di Data & Performa).`, 'info', { deleted }, db);
+        return sendJson(res, 200, { deleted });
       }
       if (pathname.match(/^\/api\/drafts\/[^/]+\/publish$/) && method === 'POST') {
         const id = pathname.split('/')[3];

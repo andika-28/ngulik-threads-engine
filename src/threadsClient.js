@@ -304,6 +304,33 @@ export class ThreadsApiClient {
     return res.data || [];
   }
 
+  async checkDiscoveryPermissions() {
+    const result = {
+      keyword_search: { ok: false, code: null, error: '' },
+      profile_discovery: { ok: false, code: null, error: '' },
+    };
+    if (!this.hasAuth()) {
+      result.keyword_search.error = 'Threads Access Token belum diisi.';
+      result.profile_discovery.error = 'Threads Access Token belum diisi.';
+      return result;
+    }
+    try {
+      await this.keywordSearch({ q: 'threads', limit: 1 });
+      result.keyword_search.ok = true;
+    } catch (err) {
+      result.keyword_search.code = err.code || err.status || null;
+      result.keyword_search.error = err.message;
+    }
+    try {
+      await this.profileLookup('meta');
+      result.profile_discovery.ok = true;
+    } catch (err) {
+      result.profile_discovery.code = err.code || err.status || null;
+      result.profile_discovery.error = err.message;
+    }
+    return result;
+  }
+
   async waitForContainerReady(containerId, maxAttempts = 12) {
     for (let i = 0; i < maxAttempts; i++) {
       let st;
